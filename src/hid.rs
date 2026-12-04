@@ -1,0 +1,361 @@
+use crate::lighting::{COLOR_REPORT_ID, Color, REPORT_LEN, fixed_color_report};
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_ListW, CR_BUFFER_SMALL, CR_SUCCESS,
+};
+use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+    HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidD_FreePreparsedData,
+    HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData, HidD_GetSerialNumberString,
+    HidP_GetCaps, HidP_GetValueCaps, HidP_Output,
+};
+use windows_sys::Win32::Foundation::{
+    ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
+    WriteFile,
+};
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED,
+};
+use windows_sys::Win32::System::Threading::CreateEventW;
+use windows_sys::core::GUID;
+
+pub struct Controller {
+    path: Vec<u16>,
+    pub id: String,
+    pub product_id: u16,
+    pub name: &'static str,
+    pub channels: u8,
+}
+
+impl Controller {
+    pub fn set_colors(&self, channels: &[(u8, Color)]) -> io::Result<()> {
+        if channels.is_empty() {
+            return Ok(());
+        }
+        if channels
+            .iter()
+            .any(|(channel, _)| !(1..=self.channels).contains(channel))
+        {
+            return Err(io::Error::other("Ungültiger RGB-Kanal."));
+        }
+        let handle = self.open(GENERIC_WRITE)?;
+        for &(channel, color) in channels {
+            write_report(&handle, &fixed_color_report(channel, color))
+                .map_err(|error| io::Error::other(format!("RGB {channel} – {error}")))?;
+        }
+        Ok(())
+    }
+
+    pub fn accessories(&self) -> io::Result<Vec<Vec<u8>>> {
+        let handle = self.open(GENERIC_READ | GENERIC_WRITE)?;
+        let mut request = [0; REPORT_LEN];
+        // Ask for the accessory list without changing lighting or cooling settings.
+        request[..2].copy_from_slice(&[0x20, 0x03]);
+        write_report(&handle, &request)?;
+        let deadline = Instant::now() + Duration::from_millis(450);
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            let mut report = [0; REPORT_LEN];
+            let count = transfer(
+                &handle,
+                remaining.as_millis().max(1) as u32,
+                |handle, operation| unsafe {
+                    ReadFile(
+                        handle,
+                        report.as_mut_ptr(),
+                        REPORT_LEN as u32,
+                        null_mut(),
+                        operation,
+                    )
+                },
+            )?;
+            if let Some(accessories) = parse_accessories(&report[..count], self.channels) {
+                return Ok(accessories);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Keine Antwort zur RGB-Belegung.",
+        ))
+    }
+
+    fn open(&self, access: u32) -> io::Result<OwnedHandle> {
+        let handle = open_path(&self.path, access)?;
+        check_lighting_report(&handle)?;
+        Ok(handle)
+    }
+}
+
+fn parse_accessories(report: &[u8], channels: u8) -> Option<Vec<Vec<u8>>> {
+    if !report.starts_with(&[0x21, 0x03]) || report.get(14)? != &channels {
+        return None;
+    }
+    let ids = report.get(15..15 + 6 * usize::from(channels))?;
+    Some(
+        ids.as_chunks::<6>()
+            .0
+            .iter()
+            .map(|port| port.iter().copied().take_while(|id| *id != 0).collect())
+            .collect(),
+    )
+}
+
+pub fn controllers() -> io::Result<Vec<Controller>> {
+    let interfaces = hid_interfaces()?;
+    let mut controllers = Vec::new();
+    for path in interfaces
+        .split(|unit| *unit == 0)
+        .take_while(|path| !path.is_empty())
+    {
+        let path: Vec<_> = path.iter().copied().chain([0]).collect();
+        let Ok(handle) = open_path(&path, 0) else {
+            continue;
+        };
+        let mut attributes = HIDD_ATTRIBUTES {
+            Size: size_of::<HIDD_ATTRIBUTES>() as u32,
+            ..Default::default()
+        };
+        if !unsafe { HidD_GetAttributes(handle.as_raw_handle(), &mut attributes) }
+            || attributes.VendorID != 0x1e71
+        {
+            continue;
+        }
+        let (name, channels) = match attributes.ProductID {
+            0x2020 => ("NZXT RGB & Fan Controller V2", 6),
+            0x2012 | 0x2021 => ("NZXT RGB Controller", 3),
+            _ => continue,
+        };
+        if check_lighting_report(&handle).is_ok() {
+            let mut serial = [0u16; 128];
+            let serial_len = unsafe {
+                HidD_GetSerialNumberString(
+                    handle.as_raw_handle(),
+                    serial.as_mut_ptr().cast(),
+                    size_of_val(&serial) as u32,
+                )
+            }
+            .then(|| serial.iter().position(|&unit| unit == 0))
+            .flatten();
+            let identity = match serial_len {
+                Some(len @ 1..) => String::from_utf16_lossy(&serial[..len]),
+                _ => String::from_utf16_lossy(&path[..path.len() - 1]),
+            };
+            controllers.push(Controller {
+                path,
+                id: format!("{:04x}:{}", attributes.ProductID, identity.to_lowercase()),
+                product_id: attributes.ProductID,
+                name,
+                channels,
+            });
+        }
+    }
+    controllers.sort_by(|left, right| {
+        right
+            .channels
+            .cmp(&left.channels)
+            .then(left.product_id.cmp(&right.product_id))
+            .then(left.id.cmp(&right.id))
+    });
+    Ok(controllers)
+}
+
+fn hid_interfaces() -> io::Result<Vec<u16>> {
+    let mut guid = GUID::default();
+    unsafe { HidD_GetHidGuid(&mut guid) };
+    // The device list can grow between the size query and the read.
+    for _ in 0..3 {
+        let mut length = 0;
+        let result = unsafe {
+            CM_Get_Device_Interface_List_SizeW(
+                &mut length,
+                &guid,
+                null(),
+                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+            )
+        };
+        if result != CR_SUCCESS {
+            return Err(io::Error::other(format!(
+                "HID-Liste konnte nicht gelesen werden ({result:#x})."
+            )));
+        }
+        let mut interfaces = vec![0; length as usize];
+        let result = unsafe {
+            CM_Get_Device_Interface_ListW(
+                &guid,
+                null(),
+                interfaces.as_mut_ptr(),
+                length,
+                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+            )
+        };
+        match result {
+            CR_SUCCESS => return Ok(interfaces),
+            CR_BUFFER_SMALL => continue,
+            _ => {
+                return Err(io::Error::other(format!(
+                    "HID-Liste konnte nicht gelesen werden ({result:#x})."
+                )));
+            }
+        }
+    }
+    Err(io::Error::other(
+        "Die HID-Geräteliste hat sich während der Suche geändert.",
+    ))
+}
+
+fn open_path(path: &[u16], access: u32) -> io::Result<OwnedHandle> {
+    let raw = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+fn check_lighting_report(handle: &OwnedHandle) -> io::Result<()> {
+    let mut data = Default::default();
+    if !unsafe { HidD_GetPreparsedData(handle.as_raw_handle(), &mut data) } {
+        return Err(io::Error::last_os_error());
+    }
+    let supported = unsafe {
+        let mut caps = HIDP_CAPS::default();
+        let supported = HidP_GetCaps(data, &mut caps) == HIDP_STATUS_SUCCESS
+            && caps.UsagePage == 0xff00
+            && caps.OutputReportByteLength as usize == REPORT_LEN;
+        let has_report = supported && {
+            let mut count = caps.NumberOutputValueCaps;
+            let mut values = vec![HIDP_VALUE_CAPS::default(); usize::from(count)];
+            HidP_GetValueCaps(HidP_Output, values.as_mut_ptr(), &mut count, data)
+                == HIDP_STATUS_SUCCESS
+                && values
+                    .iter()
+                    .take(usize::from(count))
+                    .any(|value| value.ReportID == COLOR_REPORT_ID)
+        };
+        HidD_FreePreparsedData(data);
+        has_report
+    };
+    if supported {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "Das Gerät unterstützt den erwarteten HID-Beleuchtungsbericht nicht.",
+        ))
+    }
+}
+
+fn write_report(handle: &OwnedHandle, report: &[u8; REPORT_LEN]) -> io::Result<()> {
+    let written = transfer(handle, 500, |handle, operation| unsafe {
+        WriteFile(
+            handle,
+            report.as_ptr(),
+            REPORT_LEN as u32,
+            null_mut(),
+            operation,
+        )
+    })?;
+    if written != REPORT_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "USB-Bericht unvollständig gesendet.",
+        ));
+    }
+    Ok(())
+}
+
+fn transfer(
+    handle: &OwnedHandle,
+    timeout_ms: u32,
+    start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+) -> io::Result<usize> {
+    let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    let mut operation = OVERLAPPED {
+        hEvent: event.as_raw_handle(),
+        ..Default::default()
+    };
+    let handle = handle.as_raw_handle();
+    let mut written = 0;
+    // Keep the report, event and OVERLAPPED alive until the operation completes.
+    unsafe {
+        if start(handle, &mut operation) == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                return Err(error);
+            }
+        }
+        if GetOverlappedResultEx(handle, &operation, &mut written, timeout_ms, 0) == 0 {
+            let error = io::Error::last_os_error();
+            CancelIoEx(handle, &operation);
+            GetOverlappedResult(handle, &operation, &mut written, 1);
+            return Err(error);
+        }
+    }
+    Ok(written as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "benötigt beide NZXT-Controller am USB-Bus"]
+    fn detects_both_controllers() {
+        let controllers = controllers().unwrap();
+        for (product_id, channels) in [(0x2012, 3), (0x2020, 6)] {
+            let controller = controllers
+                .iter()
+                .find(|device| device.product_id == product_id)
+                .unwrap_or_else(|| panic!("Controller 1E71:{product_id:04X} fehlt"));
+            assert_eq!(controller.channels, channels);
+        }
+    }
+
+    #[test]
+    #[ignore = "benötigt beide Controller und freien HID-Zugriff"]
+    fn sends_firmware_query_to_both_controllers() {
+        let controllers = controllers().unwrap();
+        for product_id in [0x2012, 0x2020] {
+            let controller = controllers
+                .iter()
+                .find(|device| device.product_id == product_id)
+                .unwrap_or_else(|| panic!("Controller 1E71:{product_id:04X} fehlt"));
+            let handle = controller
+                .open(GENERIC_WRITE)
+                .unwrap_or_else(|error| panic!("Controller 1E71:{product_id:04X} – {error}"));
+            let mut firmware_request = [0; REPORT_LEN];
+            firmware_request[..2].copy_from_slice(&[0x10, 0x01]);
+            write_report(&handle, &firmware_request).unwrap();
+        }
+    }
+}
+#[test]
+fn parses_occupied_and_empty_rgb_ports() {
+    let mut report = [0; REPORT_LEN];
+    report[..2].copy_from_slice(&[0x21, 3]);
+    report[14] = 3;
+    report[15] = 0x17;
+    report[21..24].copy_from_slice(&[4, 4, 4]);
+    assert_eq!(
+        parse_accessories(&report, 3),
+        Some(vec![vec![0x17], vec![4, 4, 4], vec![]])
+    );
+    assert_eq!(parse_accessories(&report[..25], 3), None);
+}

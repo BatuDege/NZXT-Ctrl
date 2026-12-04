@@ -1,3 +1,22 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod hid;
+#[cfg(any(windows, test))]
+mod lighting;
+#[cfg(windows)]
+mod profiles;
+#[cfg(windows)]
+mod ui;
+
+#[cfg(windows)]
 fn main() {
-    println!("Hello, world!");
+    if let Err(error) = ui::run() {
+        ui::show_startup_error(&error);
+    }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("NZXT Ctrl benötigt Windows.");
 }

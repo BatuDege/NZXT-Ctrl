@@ -1,0 +1,990 @@
+mod native;
+mod picker;
+
+use crate::hid::{Controller, controllers};
+use crate::lighting::Color;
+use crate::profiles::{ChannelSettings, Profiles, Setting};
+use native::{Layout, Theme, WIDTH, get_text, set_text, wide};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::io;
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, SetScrollInfo, SetWindowTheme};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::w;
+
+const BRIGHTNESS_DELAY_MS: u32 = 350;
+const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 86];
+const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 86];
+const DEVICES_TOP: i32 = 260;
+const EMPTY_HEIGHT: i32 = 96;
+const CARD_WIDTH: i32 = 876;
+
+struct Row {
+    top: i32,
+    key: String,
+    channel: u8,
+    name: HWND,
+    swatch: HWND,
+    brightness: HWND,
+    power: HWND,
+    color: Cell<Color>,
+    on: Cell<bool>,
+    brightness_due: Cell<Option<Instant>>,
+}
+
+impl Row {
+    fn setting(&self) -> io::Result<Setting> {
+        let brightness = get_text(self.brightness)
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|value| *value <= 100)
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "RGB {:02} – Helligkeit muss zwischen 0 und 100 liegen.",
+                    self.channel
+                ))
+            })?;
+        Ok(Setting {
+            color: self.color.get(),
+            brightness,
+            on: self.on.get(),
+        })
+    }
+
+    fn show(&self, setting: Setting) {
+        self.set_color(setting.color);
+        self.set_power(setting.on);
+        set_text(self.brightness, &setting.brightness.min(100).to_string());
+    }
+
+    fn set_color(&self, color: Color) {
+        self.color.set(color);
+        native::update_swatch(self.swatch, color);
+    }
+
+    fn set_power(&self, on: bool) {
+        self.on.set(on);
+        native::update_power(self.power, on);
+    }
+
+    fn cancel_brightness(&self, parent: HWND) {
+        if self.brightness_due.take().is_some() {
+            unsafe { KillTimer(parent, self.brightness as usize) };
+        }
+    }
+}
+
+struct Group {
+    device: Controller,
+    rows: Vec<Row>,
+    layout: Layout,
+    y: i32,
+    height: i32,
+    color: HWND,
+    off: HWND,
+}
+
+impl Group {
+    fn create(
+        parent: HWND,
+        theme: &Theme,
+        device: Controller,
+        y: i32,
+        profiles: &Profiles,
+        draft: &ChannelSettings,
+    ) -> io::Result<Self> {
+        let mut layout = Layout::new(parent, true);
+        let accessories = device.accessories().ok();
+        let result = (|| {
+            layout.label(device.name, [99, y + 13, 480, 28], theme.heading)?;
+            let description = match &accessories {
+                Some(ports) => format!(
+                    "{} von {} RGB-Ports belegt",
+                    ports.iter().filter(|port| !port.is_empty()).count(),
+                    device.channels
+                ),
+                None => format!("{} RGB-Ports · Belegung unbekannt", device.channels),
+            };
+            layout.label(&description, [99, y + 42, 480, 20], theme.small)?;
+            let color =
+                layout.button("Gruppenfarbe", [626, y + 21, 136, 34], theme.normal, false)?;
+            let off = layout.button("Gruppe aus", [772, y + 21, 104, 34], theme.normal, false)?;
+            let mut rows = Vec::new();
+            let mut row_y = y + 110;
+            for channel in 1..=device.channels {
+                let port = accessories
+                    .as_ref()
+                    .map(|ports| ports[usize::from(channel - 1)].as_slice());
+                if port.is_some_and(<[u8]>::is_empty) {
+                    continue;
+                }
+                let key = format!("{}/{}", device.id, channel);
+                layout.label(
+                    &format!("RGB {channel:02}"),
+                    [48, row_y + 7, 75, 24],
+                    theme.normal,
+                )?;
+                let name = layout.edit(
+                    profiles.names.get(&key).map(String::as_str).unwrap_or(""),
+                    [138, row_y + 5, 283, 24],
+                    theme.normal,
+                    false,
+                )?;
+                unsafe {
+                    SendMessageW(
+                        name,
+                        windows_sys::Win32::UI::Controls::EM_SETCUEBANNER,
+                        0,
+                        w!("Kanal benennen") as isize,
+                    )
+                };
+                if let Some(port) = port {
+                    layout.label(
+                        &accessory_description(port),
+                        [138, row_y + 31, 283, 20],
+                        theme.small,
+                    )?;
+                }
+                let swatch = layout.button("", [448, row_y, 148, 34], theme.normal, false)?;
+                let brightness = layout.edit("", [627, row_y + 5, 56, 24], theme.normal, true)?;
+                layout.label("%", [691, row_y + 7, 25, 23], theme.small)?;
+                let power = layout.button("An", [767, row_y, 109, 34], theme.normal, false)?;
+                let row = Row {
+                    top: row_y,
+                    key,
+                    channel,
+                    name,
+                    swatch,
+                    brightness,
+                    power,
+                    color: Cell::new(Color::DEFAULT),
+                    on: Cell::new(true),
+                    brightness_due: Cell::new(None),
+                };
+                row.show(draft.get(&row.key).copied().unwrap_or_default());
+                rows.push(row);
+                row_y += if port.is_some() { 66 } else { 49 };
+            }
+            if rows.is_empty() {
+                layout.label(
+                    "An diesem Controller ist kein RGB-Gerät angeschlossen.",
+                    [48, y + 88, 780, 24],
+                    theme.normal,
+                )?;
+                unsafe {
+                    EnableWindow(color, 0);
+                    EnableWindow(off, 0);
+                }
+                row_y = y + 119;
+            } else {
+                for (title, x, width) in [
+                    ("Port", 48, 75),
+                    ("Kanalname", 138, 283),
+                    ("Farbe", 448, 148),
+                    ("Helligkeit", 627, 115),
+                    ("Status", 767, 109),
+                ] {
+                    layout.label(title, [x, y + 84, width, 20], theme.small)?;
+                }
+            }
+            Ok((rows, row_y - y + 6, color, off))
+        })();
+        match result {
+            Ok((rows, height, color, off)) => Ok(Self {
+                device,
+                rows,
+                layout,
+                y,
+                height,
+                color,
+                off,
+            }),
+            Err(error) => {
+                layout.clear();
+                Err(error)
+            }
+        }
+    }
+}
+
+fn accessory_description(ids: &[u8]) -> String {
+    let name = |id| match id {
+        0x01 => "HUE Strip",
+        0x02 => "Aer RGB",
+        0x04..=0x06 => "Strip V2",
+        0x08 => "Cable Comb",
+        0x09..=0x0a => "Underglow",
+        0x0b..=0x0c => "Aer RGB 2",
+        0x13..=0x14 => "F RGB",
+        0x15..=0x16 => "F RGB Duo",
+        0x17..=0x19 | 0x1c..=0x1d => "F RGB Core",
+        _ => "RGB-Zubehör",
+    };
+    if ids.iter().all(|&id| name(id) == name(ids[0])) {
+        return format!("{} ({})", name(ids[0]), ids.len());
+    }
+    format!("{} RGB-Zubehörteile", ids.len())
+}
+
+struct Toolbar {
+    layout: Layout,
+    profile: HWND,
+    load: HWND,
+    save: HWND,
+    status: HWND,
+    scan: HWND,
+    color: HWND,
+    off: HWND,
+    empty_title: HWND,
+    empty_hint: HWND,
+}
+
+impl Toolbar {
+    fn create(parent: HWND, theme: &Theme) -> io::Result<Self> {
+        let mut layout = Layout::new(parent, false);
+        let brand = layout.label("NZXT CTRL", [24, 17, 200, 21], theme.small)?;
+        native::mark_accent(brand);
+        layout.label("Beleuchtung", [24, 37, 530, 48], theme.title)?;
+        let scan = layout.button("Neu suchen", [768, 40, 132, 36], theme.normal, false)?;
+        let label = layout.label("Beleuchtungsprofil", [44, 109, 360, 20], theme.small)?;
+        let profile = layout.profile_box([44, 139, 255, 230], theme.normal)?;
+        let load = layout.button("Laden", [309, 134, 83, 34], theme.normal, false)?;
+        let save = layout.button("Speichern", [400, 134, 114, 34], theme.normal, false)?;
+        let channels = layout.label("Alle RGB-Kanäle", [568, 109, 304, 20], theme.small)?;
+        let color = layout.button("Farbe wählen", [568, 134, 182, 34], theme.normal, true)?;
+        let off = layout.button("Alles aus", [760, 134, 120, 34], theme.normal, false)?;
+        let empty_title = layout.label(
+            "Keine Controller verfügbar",
+            [116, DEVICES_TOP + 23, 720, 27],
+            theme.heading,
+        )?;
+        let empty_hint = layout.label(
+            "Prüfe die USB-Verbindung und klicke auf „Neu suchen“.",
+            [116, DEVICES_TOP + 52, 740, 23],
+            theme.normal,
+        )?;
+        for control in [
+            label,
+            load,
+            save,
+            channels,
+            color,
+            off,
+            empty_title,
+            empty_hint,
+        ] {
+            native::mark_panel(control);
+        }
+        layout.label("Controller", [24, 209, 146, 32], theme.heading)?;
+        let status = layout.label("", [174, 211, 726, 45], theme.small)?;
+        Ok(Self {
+            layout,
+            profile,
+            load,
+            save,
+            status,
+            scan,
+            color,
+            off,
+            empty_title,
+            empty_hint,
+        })
+    }
+
+    fn show_devices(&self, count: usize, ports: usize) {
+        unsafe {
+            EnableWindow(self.color, (ports > 0).into());
+            EnableWindow(self.off, (ports > 0).into());
+            let show = if count == 0 { SW_SHOWNA } else { SW_HIDE };
+            ShowWindow(self.empty_title, show);
+            ShowWindow(self.empty_hint, show);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    All,
+    Group(usize),
+    Channel(usize, u8),
+}
+
+impl Scope {
+    fn includes(self, group: usize, channel: u8) -> bool {
+        match self {
+            Self::All => true,
+            Self::Group(index) => index == group,
+            Self::Channel(index, port) => index == group && port == channel,
+        }
+    }
+}
+
+struct Window {
+    toolbar: OnceCell<Toolbar>,
+    groups: RefCell<Vec<Group>>,
+    theme: Theme,
+    profiles: RefCell<Profiles>,
+    path: Option<PathBuf>,
+    profile_error: Option<String>,
+    draft: RefCell<ChannelSettings>,
+    left: Cell<i32>,
+    scroll: Cell<i32>,
+    height: Cell<i32>,
+}
+
+impl Window {
+    fn new() -> Self {
+        let loaded =
+            Profiles::path().and_then(|path| Profiles::load(&path).map(|data| (path, data)));
+        let (path, profiles, profile_error) = match loaded {
+            Ok((path, profiles)) => (Some(path), profiles, None),
+            Err(error) => (
+                None,
+                Profiles::default(),
+                Some(format!(
+                    "Profilablage konnte nicht geöffnet werden. {error}"
+                )),
+            ),
+        };
+        let draft = profiles
+            .active
+            .as_ref()
+            .and_then(|name| profiles.saved.get(name))
+            .cloned()
+            .unwrap_or_default();
+        Self {
+            toolbar: OnceCell::new(),
+            groups: RefCell::new(Vec::new()),
+            theme: Theme::new(),
+            profiles: RefCell::new(profiles),
+            path,
+            profile_error,
+            draft: RefCell::new(draft),
+            left: Cell::new(0),
+            scroll: Cell::new(0),
+            height: Cell::new(DEVICES_TOP + EMPTY_HEIGHT + 24),
+        }
+    }
+
+    fn status(&self, message: &str) {
+        if let Some(toolbar) = self.toolbar.get() {
+            set_text(toolbar.status, message);
+        }
+    }
+
+    fn refresh(&self, parent: HWND) -> io::Result<()> {
+        let devices = controllers()?;
+        let mut draft = self.draft.borrow_mut();
+        let mut groups = self.groups.borrow_mut();
+        for group in groups.iter() {
+            for row in &group.rows {
+                draft.insert(row.key.clone(), row.setting()?);
+            }
+        }
+        for group in groups.iter_mut() {
+            for row in &group.rows {
+                row.cancel_brightness(parent);
+            }
+            group.layout.clear();
+        }
+        groups.clear();
+        let count = devices.len();
+        let mut y = DEVICES_TOP;
+        let profiles = self.profiles.borrow();
+        for device in devices {
+            let group = Group::create(parent, &self.theme, device, y, &profiles, &draft)?;
+            y += group.height + 16;
+            groups.push(group);
+        }
+        let ports = groups.iter().map(|group| group.rows.len()).sum::<usize>();
+        drop(groups);
+        if let Some(toolbar) = self.toolbar.get() {
+            toolbar.show_devices(count, ports);
+        }
+        self.height.set(if count == 0 {
+            y + EMPTY_HEIGHT + 24
+        } else {
+            y + 8
+        });
+        self.position(parent, self.scroll.get());
+        match (count, &self.profile_error) {
+            (_, Some(error)) => self.status(error),
+            (0, _) => self.status(""),
+            _ => {
+                let channels = if ports == 1 {
+                    "RGB-Kanal"
+                } else {
+                    "RGB-Kanäle"
+                };
+                self.status(&format!("{count} verbunden  ·  {ports} {channels}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn update_profile_list(&self, toolbar: &Toolbar, text: &str) {
+        unsafe {
+            SendMessageW(toolbar.profile, CB_RESETCONTENT, 0, 0);
+            for name in self.profiles.borrow().saved.keys() {
+                SendMessageW(
+                    toolbar.profile,
+                    CB_ADDSTRING,
+                    0,
+                    wide(name).as_ptr() as isize,
+                );
+            }
+        }
+        set_text(toolbar.profile, text);
+    }
+
+    fn update_store(&self, update: impl FnOnce(&mut Profiles)) -> io::Result<()> {
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| io::Error::other("Profilablage ist nicht verfügbar."))?;
+        let mut profiles = Profiles::load(path)?;
+        update(&mut profiles);
+        profiles.save(path)?;
+        *self.profiles.borrow_mut() = profiles;
+        Ok(())
+    }
+
+    fn name_changed(&self, row: &Row) -> io::Result<()> {
+        let value = get_text(row.name);
+        let name = value.trim();
+        let unchanged = self
+            .profiles
+            .borrow()
+            .names
+            .get(&row.key)
+            .map(String::as_str)
+            .unwrap_or("")
+            == name;
+        if !unchanged {
+            self.update_store(|data| data.remember_name(&row.key, name))?;
+            self.status("Kanalname gespeichert.");
+        }
+        if value != name {
+            set_text(row.name, name);
+        }
+        Ok(())
+    }
+
+    fn save_profile(&self, parent: HWND, toolbar: &Toolbar) -> io::Result<()> {
+        let name = get_text(toolbar.profile).trim().to_owned();
+        if name.is_empty() {
+            return Err(io::Error::other(
+                "Gib einen Namen für das Beleuchtungsprofil ein.",
+            ));
+        }
+        let mut settings = self.draft.borrow().clone();
+        let mut names = Vec::new();
+        for row in self.groups.borrow().iter().flat_map(|group| &group.rows) {
+            settings.insert(row.key.clone(), row.setting()?);
+            names.push((row.key.clone(), get_text(row.name)));
+        }
+        let existing = self.profiles.borrow().saved.get(&name).cloned();
+        if existing
+            .as_ref()
+            .is_some_and(|existing| existing != &settings)
+            && !confirm(
+                parent,
+                &format!("Gespeicherte Einstellungen für „{name}“ ersetzen?"),
+            )
+        {
+            return Ok(());
+        }
+        self.update_store(|profiles| {
+            profiles.active = Some(name.clone());
+            profiles.saved.insert(name.clone(), settings.clone());
+            for (key, alias) in names {
+                profiles.remember_name(&key, &alias);
+            }
+        })?;
+        *self.draft.borrow_mut() = settings;
+        self.update_profile_list(toolbar, &name);
+        self.status(&format!("Profil „{name}“ gespeichert."));
+        Ok(())
+    }
+
+    fn load_profile(&self, parent: HWND, toolbar: &Toolbar) -> io::Result<()> {
+        let name = get_text(toolbar.profile).trim().to_owned();
+        let settings = self
+            .profiles
+            .borrow()
+            .saved
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| io::Error::other("Wähle ein gespeichertes Beleuchtungsprofil aus."))?;
+        self.update_store(|profiles| profiles.active = Some(name.clone()))?;
+        // Updating the edit controls emits EN_CHANGE. The single profile write
+        // below covers all channels once the controls have been populated.
+        for row in self
+            .groups
+            .borrow_mut()
+            .iter()
+            .flat_map(|group| &group.rows)
+        {
+            row.cancel_brightness(parent);
+            row.show(settings.get(&row.key).copied().unwrap_or_default());
+        }
+        *self.draft.borrow_mut() = settings;
+        self.apply(parent, Scope::All, false)
+            .map_err(|error| io::Error::other(format!("Profil „{name}“ geladen. {error}")))?;
+        self.status(&format!("Profil „{name}“ geladen und übertragen."));
+        Ok(())
+    }
+
+    fn pick_color(&self, parent: HWND, scope: Scope) -> io::Result<()> {
+        let groups = self.groups.borrow();
+        let mut rows = groups.iter().enumerate().flat_map(|(index, group)| {
+            group
+                .rows
+                .iter()
+                .filter(move |row| scope.includes(index, row.channel))
+        });
+        let Some(first) = rows.next() else {
+            return Err(io::Error::other(
+                "Für diese Auswahl sind keine RGB-Kanäle verfügbar.",
+            ));
+        };
+        let title = match scope {
+            Scope::All => "Farbe wählen · Alle RGB-Kanäle".into(),
+            Scope::Group(index) => format!("Gruppenfarbe · {}", groups[index].device.name),
+            Scope::Channel(_, channel) => format!("Farbe wählen · RGB {channel:02}"),
+        };
+        if let Some(color) = picker::pick(parent, &self.theme, first.color.get(), &title)? {
+            for row in std::iter::once(first).chain(rows) {
+                row.set_color(color);
+                row.set_power(true);
+            }
+            self.apply(parent, scope, false)?;
+        }
+        Ok(())
+    }
+
+    fn apply(&self, parent: HWND, scope: Scope, off: bool) -> io::Result<()> {
+        let groups = self.groups.borrow();
+        let mut writes = Vec::new();
+        for (index, group) in groups.iter().enumerate() {
+            let mut channels = Vec::new();
+            for row in &group.rows {
+                if !scope.includes(index, row.channel) {
+                    continue;
+                }
+                if off {
+                    row.set_power(false);
+                }
+                let color = if off {
+                    Color::BLACK
+                } else {
+                    row.setting()?.output()
+                };
+                row.cancel_brightness(parent);
+                channels.push((row.channel, color));
+            }
+            if !channels.is_empty() {
+                writes.push((&group.device, channels));
+            }
+        }
+        if writes.is_empty() {
+            return Err(io::Error::other(
+                "Für diese Auswahl sind keine RGB-Kanäle verfügbar.",
+            ));
+        }
+        let mut success = 0;
+        let mut failures = Vec::new();
+        for (device, channels) in writes {
+            match device.set_colors(&channels) {
+                Ok(()) => success += channels.len(),
+                Err(error) => failures.push((device.name, error)),
+            }
+        }
+        if failures.is_empty() {
+            self.status(&format!("{success} RGB-Kanäle aktualisiert."));
+            return Ok(());
+        }
+        let (device, error) = &failures[0];
+        let detail = if error.raw_os_error() == Some(32) {
+            "USB-Zugriff belegt. Beende NZXT CAM vollständig und versuche es erneut.".to_owned()
+        } else {
+            error.to_string()
+        };
+        Err(io::Error::other(format!(
+            "{success} Kanäle aktualisiert. {device} – {detail}"
+        )))
+    }
+
+    fn commit_brightness(
+        &self,
+        parent: HWND,
+        source: HWND,
+        wait_for_deadline: bool,
+    ) -> io::Result<()> {
+        let groups = self.groups.borrow();
+        for (index, group) in groups.iter().enumerate() {
+            if let Some(row) = group.rows.iter().find(|row| row.brightness == source) {
+                if row
+                    .brightness_due
+                    .get()
+                    .is_some_and(|due| !wait_for_deadline || Instant::now() >= due)
+                {
+                    row.cancel_brightness(parent);
+                    return self.apply(parent, Scope::Channel(index, row.channel), false);
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn command(&self, parent: HWND, source: HWND, notification: usize) -> io::Result<()> {
+        let Some(toolbar) = self.toolbar.get() else {
+            return Ok(());
+        };
+        // The profile combo box emits notifications as its selection and text change.
+        if source == toolbar.profile {
+            return Ok(());
+        }
+        if notification == BN_CLICKED as usize {
+            if source == toolbar.scan {
+                return self.refresh(parent);
+            }
+            if source == toolbar.save {
+                return self.save_profile(parent, toolbar);
+            }
+            if source == toolbar.load {
+                return self.load_profile(parent, toolbar);
+            }
+            if source == toolbar.off {
+                return self.apply(parent, Scope::All, true);
+            }
+            if source == toolbar.color {
+                return self.pick_color(parent, Scope::All);
+            }
+        }
+        let Ok(groups) = self.groups.try_borrow() else {
+            return Ok(());
+        };
+        for (index, group) in groups.iter().enumerate() {
+            if notification == BN_CLICKED as usize {
+                if source == group.off {
+                    return self.apply(parent, Scope::Group(index), true);
+                }
+                if source == group.color {
+                    return self.pick_color(parent, Scope::Group(index));
+                }
+            }
+            for row in &group.rows {
+                if source == row.name && notification == EN_KILLFOCUS as usize {
+                    return self.name_changed(row);
+                }
+                let scope = Scope::Channel(index, row.channel);
+                if source == row.brightness {
+                    if notification == EN_CHANGE as usize {
+                        let due =
+                            Instant::now() + Duration::from_millis(u64::from(BRIGHTNESS_DELAY_MS));
+                        row.brightness_due.set(Some(due));
+                        if unsafe { SetTimer(parent, source as usize, BRIGHTNESS_DELAY_MS, None) }
+                            == 0
+                        {
+                            return self.commit_brightness(parent, source, false);
+                        }
+                    } else if notification == EN_KILLFOCUS as usize {
+                        return self.commit_brightness(parent, source, false);
+                    }
+                    return Ok(());
+                }
+                if notification == BN_CLICKED as usize {
+                    if source == row.swatch {
+                        return self.pick_color(parent, scope);
+                    }
+                    if source == row.power {
+                        let turn_off = row.on.get();
+                        if !turn_off {
+                            row.set_power(true);
+                        }
+                        return self.apply(parent, scope, turn_off);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn position(&self, window: HWND, offset: i32) {
+        let mut bounds = RECT::default();
+        unsafe { GetClientRect(window, &mut bounds) };
+        let max = (self.height.get() - bounds.bottom).max(0);
+        self.scroll.set(offset.clamp(0, max));
+        let info = SCROLLINFO {
+            cbSize: size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: self.height.get() - 1,
+            nPage: bounds.bottom.max(0) as u32,
+            nPos: self.scroll.get(),
+            ..Default::default()
+        };
+        unsafe { SetScrollInfo(window, SB_VERT, &info, 1) };
+        // Showing or hiding the scrollbar changes the available client width.
+        unsafe { GetClientRect(window, &mut bounds) };
+        self.left.set(((bounds.right - WIDTH - 24) / 2).max(0));
+        if let Some(toolbar) = self.toolbar.get() {
+            toolbar.layout.position(self.left.get(), self.scroll.get());
+        }
+        if let Ok(groups) = self.groups.try_borrow() {
+            for group in groups.iter() {
+                group.layout.position(self.left.get(), self.scroll.get());
+            }
+        }
+        unsafe {
+            RedrawWindow(
+                window,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            );
+        }
+    }
+
+    fn paint(&self, window: HWND) {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = unsafe { BeginPaint(window, &mut paint) };
+        let x = self.left.get();
+        let scroll = self.scroll.get();
+        self.theme.draw_background(dc, &paint.rcPaint);
+        for [left, top, width, height] in [PROFILE_PANEL, GLOBAL_PANEL] {
+            native::draw_panel(dc, x + left, top - scroll, width, height);
+        }
+        if let Ok(groups) = self.groups.try_borrow() {
+            if groups.is_empty() {
+                native::draw_panel(dc, x + 24, DEVICES_TOP - scroll, CARD_WIDTH, EMPTY_HEIGHT);
+                native::draw_controller_icon(dc, x + 48, DEVICES_TOP + 24 - scroll, 48);
+            }
+            for group in groups.iter() {
+                let top = group.y - scroll;
+                native::draw_panel(dc, x + 24, top, CARD_WIDTH, group.height);
+                native::draw_controller_icon(dc, x + 48, top + 18, 38);
+                native::draw_divider(dc, x + 48, top + 72, CARD_WIDTH - 48);
+                for row in group.rows.iter().skip(1) {
+                    native::draw_divider(dc, x + 48, row.top - scroll - 8, CARD_WIDTH - 48);
+                }
+            }
+        }
+        unsafe { EndPaint(window, &paint) };
+    }
+}
+
+fn confirm(parent: HWND, question: &str) -> bool {
+    unsafe {
+        MessageBoxW(
+            parent,
+            wide(question).as_ptr(),
+            w!("Beleuchtungsprofil"),
+            MB_YESNO | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
+
+pub fn run() -> io::Result<()> {
+    let instance = unsafe { GetModuleHandleW(null()) };
+    let state = Box::new(Window::new());
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(window_proc),
+        hInstance: instance,
+        hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
+        hIcon: unsafe { LoadIconW(null_mut(), IDI_APPLICATION) },
+        hbrBackground: state.theme.background,
+        lpszClassName: w!("NzxtCtrlWindow"),
+        ..Default::default()
+    };
+    if unsafe { RegisterClassW(&class) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_CONTROLPARENT | WS_EX_COMPOSITED,
+            class.lpszClassName,
+            w!("NZXT Ctrl"),
+            WS_OVERLAPPEDWINDOW | WS_VSCROLL | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            980,
+            856,
+            null_mut(),
+            null_mut(),
+            instance,
+            std::ptr::from_ref(&*state).cast(),
+        )
+    };
+    if window.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    unsafe {
+        let dark: i32 = 1;
+        SetWindowTheme(window, w!("DarkMode_Explorer"), null());
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            std::ptr::from_ref(&dark).cast(),
+            size_of_val(&dark) as u32,
+        );
+        ShowWindow(window, SW_SHOWNORMAL);
+    }
+    let mut message = MSG::default();
+    loop {
+        match unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } {
+            -1 => {
+                let error = io::Error::last_os_error();
+                unsafe { DestroyWindow(window) };
+                return Err(error);
+            }
+            0 => return Ok(()),
+            _ => unsafe {
+                if IsDialogMessageW(window, &message) == 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            },
+        }
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        if message == WM_NCCREATE {
+            let creation = &*(lparam as *const CREATESTRUCTW);
+            SetWindowLongPtrW(window, GWLP_USERDATA, creation.lpCreateParams as isize);
+        }
+        let state = (GetWindowLongPtrW(window, GWLP_USERDATA) as *const Window).as_ref();
+        if let Some(state) = state {
+            match message {
+                WM_CREATE => {
+                    let Ok(toolbar) = Toolbar::create(window, &state.theme) else {
+                        return -1;
+                    };
+                    let toolbar = state.toolbar.get_or_init(|| toolbar);
+                    toolbar.show_devices(0, 0);
+                    let active = state
+                        .profiles
+                        .borrow()
+                        .active
+                        .clone()
+                        .unwrap_or_else(|| "Standard".into());
+                    state.update_profile_list(toolbar, &active);
+                    if let Err(error) = state.refresh(window) {
+                        state.status(&error.to_string());
+                    }
+                    return 0;
+                }
+                WM_COMMAND if lparam != 0 => {
+                    if let Err(error) = state.command(window, lparam as HWND, wparam >> 16) {
+                        state.status(&error.to_string());
+                    }
+                    return 0;
+                }
+                WM_TIMER => {
+                    if let Err(error) = state.commit_brightness(window, wparam as HWND, true) {
+                        state.status(&error.to_string());
+                    }
+                    return 0;
+                }
+                WM_GETMINMAXINFO => {
+                    let sizes = &mut *(lparam as *mut MINMAXINFO);
+                    let mut frame = RECT {
+                        right: WIDTH + 24 + GetSystemMetrics(SM_CXVSCROLL),
+                        ..Default::default()
+                    };
+                    AdjustWindowRectEx(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0);
+                    sizes.ptMinTrackSize.x = frame.right - frame.left;
+                    sizes.ptMinTrackSize.y = 420;
+                    return 0;
+                }
+                WM_SIZE => {
+                    state.position(window, state.scroll.get());
+                    return 0;
+                }
+                WM_MOUSEWHEEL => {
+                    let delta = (wparam >> 16) as i16 as i32;
+                    state.position(window, state.scroll.get() - delta / 2);
+                    return 0;
+                }
+                WM_VSCROLL => {
+                    let offset = match (wparam & 0xffff) as i32 {
+                        SB_LINEUP => state.scroll.get() - 42,
+                        SB_LINEDOWN => state.scroll.get() + 42,
+                        SB_PAGEUP | SB_PAGEDOWN | SB_THUMBTRACK | SB_THUMBPOSITION => {
+                            let mut info = SCROLLINFO {
+                                cbSize: size_of::<SCROLLINFO>() as u32,
+                                fMask: SIF_PAGE | SIF_TRACKPOS,
+                                ..Default::default()
+                            };
+                            GetScrollInfo(window, SB_VERT, &mut info);
+                            match (wparam & 0xffff) as i32 {
+                                SB_PAGEUP => state.scroll.get() - info.nPage as i32,
+                                SB_PAGEDOWN => state.scroll.get() + info.nPage as i32,
+                                _ => info.nTrackPos,
+                            }
+                        }
+                        SB_TOP => 0,
+                        SB_BOTTOM => state.height.get(),
+                        _ => return 0,
+                    };
+                    state.position(window, offset);
+                    return 0;
+                }
+                WM_PAINT => {
+                    state.paint(window);
+                    return 0;
+                }
+                // WM_PAINT fills the background before drawing the cards.
+                WM_ERASEBKGND => return 1,
+                WM_DRAWITEM => {
+                    native::draw_button(&state.theme, &*(lparam as *const DRAWITEMSTRUCT));
+                    return 1;
+                }
+                WM_CTLCOLORSTATIC => return state.theme.label_colors(wparam as _, lparam as _),
+                WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+                    return state.theme.edit_colors(wparam as _);
+                }
+                WM_DESTROY => {
+                    PostQuitMessage(0);
+                    return 0;
+                }
+                WM_NCDESTROY => {
+                    SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                }
+                _ => {}
+            }
+        }
+        DefWindowProcW(window, message, wparam, lparam)
+    }
+}
+
+pub fn show_startup_error(error: &io::Error) {
+    let text = wide(&format!("NZXT Ctrl konnte nicht gestartet werden. {error}"));
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            w!("NZXT Ctrl"),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+}
