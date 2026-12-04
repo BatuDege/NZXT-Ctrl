@@ -1,3 +1,4 @@
+use crate::fans::{DUTY_REPORT_ID, FAN_CHANNELS, FanStatus, duty_report, parse_status};
 use crate::lighting::{COLOR_REPORT_ID, Color, REPORT_LEN, fixed_color_report};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -34,6 +35,43 @@ pub struct Controller {
 }
 
 impl Controller {
+    pub fn fan_channels(&self) -> u8 {
+        if self.product_id == 0x2020 {
+            FAN_CHANNELS
+        } else {
+            0
+        }
+    }
+
+    pub fn set_fan_duty(&self, channel: u8, duty: u8) -> io::Result<()> {
+        let report = duty_report(channel, duty).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Ungültiger Lüfterkanal oder Prozentwert.",
+            )
+        })?;
+        let handle = self.open_fans(GENERIC_WRITE)?;
+        write_report(&handle, &report)
+    }
+
+    pub fn fan_status(&self) -> io::Result<[FanStatus; FAN_CHANNELS as usize]> {
+        let handle = self.open_fans(GENERIC_READ | GENERIC_WRITE)?;
+        // Request periodic status without re-detecting fans, which resets their duty values.
+        write_command(&handle, &[0x60, 2, 1, 0xe8, 1, 1, 0xe8, 1])?;
+        read_matching_report(&handle, Duration::from_millis(1500), parse_status)
+    }
+
+    fn open_fans(&self, access: u32) -> io::Result<OwnedHandle> {
+        if self.fan_channels() == 0 {
+            return Err(io::Error::other(
+                "Dieser Controller hat keine Lüfterkanäle.",
+            ));
+        }
+        let handle = open_path(&self.path, access)?;
+        check_output_report(&handle, DUTY_REPORT_ID)?;
+        Ok(handle)
+    }
+
     pub fn set_colors(&self, channels: &[(u8, Color)]) -> io::Result<()> {
         if channels.is_empty() {
             return Ok(());
@@ -54,41 +92,57 @@ impl Controller {
 
     pub fn accessories(&self) -> io::Result<Vec<Vec<u8>>> {
         let handle = self.open(GENERIC_READ | GENERIC_WRITE)?;
-        let mut request = [0; REPORT_LEN];
         // Ask for the accessory list without changing lighting or cooling settings.
-        request[..2].copy_from_slice(&[0x20, 0x03]);
-        write_report(&handle, &request)?;
-        let deadline = Instant::now() + Duration::from_millis(450);
-        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            let mut report = [0; REPORT_LEN];
-            let count = transfer(
-                &handle,
-                remaining.as_millis().max(1) as u32,
-                |handle, operation| unsafe {
-                    ReadFile(
-                        handle,
-                        report.as_mut_ptr(),
-                        REPORT_LEN as u32,
-                        null_mut(),
-                        operation,
-                    )
-                },
-            )?;
-            if let Some(accessories) = parse_accessories(&report[..count], self.channels) {
-                return Ok(accessories);
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "Keine Antwort zur RGB-Belegung.",
-        ))
+        write_command(&handle, &[0x20, 0x03])?;
+        // The fan controller can interleave periodic fan reports with its RGB reply.
+        let timeout = if self.fan_channels() > 0 { 1000 } else { 450 };
+        read_matching_report(&handle, Duration::from_millis(timeout), |report| {
+            parse_accessories(report, self.channels)
+        })
     }
 
     fn open(&self, access: u32) -> io::Result<OwnedHandle> {
         let handle = open_path(&self.path, access)?;
-        check_lighting_report(&handle)?;
+        check_output_report(&handle, COLOR_REPORT_ID)?;
         Ok(handle)
     }
+}
+
+fn write_command(handle: &OwnedHandle, command: &[u8]) -> io::Result<()> {
+    let mut report = [0; REPORT_LEN];
+    report[..command.len()].copy_from_slice(command);
+    write_report(handle, &report)
+}
+
+fn read_matching_report<T>(
+    handle: &OwnedHandle,
+    timeout: Duration,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> io::Result<T> {
+    let deadline = Instant::now() + timeout;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let mut report = [0; REPORT_LEN];
+        let count = transfer(
+            handle,
+            remaining.as_millis().max(1) as u32,
+            |handle, operation| unsafe {
+                ReadFile(
+                    handle,
+                    report.as_mut_ptr(),
+                    REPORT_LEN as u32,
+                    null_mut(),
+                    operation,
+                )
+            },
+        )?;
+        if let Some(value) = parse(&report[..count]) {
+            return Ok(value);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "Keine passende Antwort vom Controller.",
+    ))
 }
 
 fn parse_accessories(report: &[u8], channels: u8) -> Option<Vec<Vec<u8>>> {
@@ -130,7 +184,7 @@ pub fn controllers() -> io::Result<Vec<Controller>> {
             0x2012 | 0x2021 => ("NZXT RGB Controller", 3),
             _ => continue,
         };
-        if check_lighting_report(&handle).is_ok() {
+        if check_output_report(&handle, COLOR_REPORT_ID).is_ok() {
             let mut serial = [0u16; 128];
             let serial_len = unsafe {
                 HidD_GetSerialNumberString(
@@ -226,7 +280,7 @@ fn open_path(path: &[u16], access: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
-fn check_lighting_report(handle: &OwnedHandle) -> io::Result<()> {
+fn check_output_report(handle: &OwnedHandle, report_id: u8) -> io::Result<()> {
     let mut data = Default::default();
     if !unsafe { HidD_GetPreparsedData(handle.as_raw_handle(), &mut data) } {
         return Err(io::Error::last_os_error());
@@ -244,7 +298,7 @@ fn check_lighting_report(handle: &OwnedHandle) -> io::Result<()> {
                 && values
                     .iter()
                     .take(usize::from(count))
-                    .any(|value| value.ReportID == COLOR_REPORT_ID)
+                    .any(|value| value.ReportID == report_id)
         };
         HidD_FreePreparsedData(data);
         has_report
@@ -252,9 +306,9 @@ fn check_lighting_report(handle: &OwnedHandle) -> io::Result<()> {
     if supported {
         Ok(())
     } else {
-        Err(io::Error::other(
-            "Das Gerät unterstützt den erwarteten HID-Beleuchtungsbericht nicht.",
-        ))
+        Err(io::Error::other(format!(
+            "Das Gerät unterstützt den HID-Ausgabebericht 0x{report_id:02X} nicht."
+        )))
     }
 }
 
@@ -314,6 +368,19 @@ fn transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "benötigt den RGB & Fan Controller V2 am USB-Bus"]
+    fn reads_live_fan_status() {
+        let controllers = controllers().unwrap();
+        let controller = controllers
+            .iter()
+            .find(|device| device.fan_channels() > 0)
+            .expect("NZXT RGB & Fan Controller V2 fehlt");
+        let status = controller.fan_status().unwrap();
+        eprintln!("{status:?}");
+        assert!(status.iter().all(|fan| fan.duty <= 100));
+    }
 
     #[test]
     #[ignore = "benötigt beide NZXT-Controller am USB-Bus"]

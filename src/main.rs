@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(any(windows, test))]
+mod fans;
 #[cfg(windows)]
 mod hid;
 #[cfg(any(windows, test))]
