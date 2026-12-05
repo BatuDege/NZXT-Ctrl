@@ -1,12 +1,13 @@
 mod native;
 mod picker;
+mod system;
 mod taskbar;
 
 use crate::fans::{FAN_CHANNELS, FanStatus};
 use crate::hid::{Controller, controllers};
 use crate::lighting::Color;
 use crate::profiles::{ChannelSettings, Profiles, Setting};
-use crate::system_info::{Monitor, READINGS_READY, Readings};
+use crate::system_info::{Details, Monitor, READINGS_READY, Readings};
 use native::{Layout, Theme, WIDTH, get_text, set_text, wide};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io;
@@ -330,8 +331,6 @@ struct Toolbar {
     lighting: HWND,
     fans: HWND,
     system: HWND,
-    meters: [HWND; 3],
-    memory: HWND,
     mouse: HWND,
     battery_details: HWND,
     system_toggle: HWND,
@@ -359,13 +358,6 @@ impl Toolbar {
         let lighting = sidebar.button("Beleuchtung", [36, 82, 124, 38], theme.normal, true)?;
         let fans = sidebar.button("Lüfter", [36, 128, 124, 38], theme.normal, false)?;
         let system = sidebar.button("Systeminfo", [36, 174, 124, 38], theme.normal, false)?;
-        let mut meters = [null_mut(); 3];
-        for (index, label) in ["CPU", "GPU", "RAM"].into_iter().enumerate() {
-            let x = 44 + 296 * index as i32;
-            system_layout.label(label, [x, 118, 236, 20], theme.small)?;
-            meters[index] = system_layout.label("—", [x, 143, 236, 46], theme.title)?;
-        }
-        let memory = system_layout.label("", [636, 193, 240, 22], theme.small)?;
         system_layout.label("NZXT Lift Elite Wireless", [44, 251, 345, 22], theme.normal)?;
         let mouse = system_layout.label("—", [44, 277, 345, 22], theme.small)?;
         let battery_details = system_layout.button(
@@ -433,8 +425,6 @@ impl Toolbar {
             lighting,
             fans,
             system,
-            meters,
-            memory,
             mouse,
             battery_details,
             system_toggle,
@@ -501,6 +491,7 @@ struct Window {
     tab: Cell<Tab>,
     monitor: RefCell<Option<Monitor>>,
     readings: RefCell<Readings>,
+    details: RefCell<Details>,
     widget: RefCell<Option<taskbar::Widget>>,
     fan_poll: RefCell<Option<FanPoll>>,
     next_fan_poll: Cell<Instant>,
@@ -540,6 +531,7 @@ impl Window {
             tab: Cell::new(Tab::Lighting),
             monitor: RefCell::new(None),
             readings: RefCell::new(Readings::default()),
+            details: RefCell::new(Details::default()),
             widget: RefCell::new(None),
             fan_poll: RefCell::new(None),
             next_fan_poll: Cell::new(Instant::now()),
@@ -655,7 +647,7 @@ impl Window {
             }
         }
         let bottom = if system {
-            SYSTEM_PANEL[1] + SYSTEM_PANEL[3]
+            system::bottom(&self.details.borrow())
         } else if fans {
             last_fan.map_or(FAN_TOP + EMPTY_HEIGHT, |g| g.fan_y + g.fan_height)
         } else {
@@ -682,51 +674,66 @@ impl Window {
     }
 
     fn sync_monitor(&self, parent: HWND) -> io::Result<()> {
-        let enabled = self.tab.get() == Tab::System && self.widget.borrow().is_none();
-        if enabled && self.monitor.borrow().is_none() {
-            let monitor = Monitor::start(parent)?;
-            *self.monitor.borrow_mut() = Some(monitor);
-            *self.readings.borrow_mut() = Readings::default();
-        } else if !enabled {
-            self.monitor.borrow_mut().take();
+        let companion = self.widget.borrow().is_some();
+        let mut monitor = self.monitor.borrow_mut();
+        if self.tab.get() != Tab::System {
+            monitor.take();
+        } else if let Some(monitor) = monitor.as_ref() {
+            monitor.set_companion(companion);
+        } else {
+            let cpu_fan = self.groups.borrow().iter().find_map(|group| {
+                group.fans.iter().find_map(|fan| {
+                    let name = get_text(fan.name).to_lowercase();
+                    let name = name.trim();
+                    (name == "cpu"
+                        || (name.contains("cpu")
+                            && (name.contains("fan") || name.contains("lüfter"))))
+                    .then(|| (group.device.clone(), fan.channel))
+                })
+            });
+            *monitor = Some(Monitor::start(parent, companion, cpu_fan)?);
         }
-        self.update_system_info();
+        drop(monitor);
+        self.update_system_info(parent);
         Ok(())
     }
 
-    fn update_system_info(&self) {
+    fn update_system_info(&self, parent: HWND) {
         if let Some(monitor) = self.monitor.borrow().as_ref()
-            && let Ok(reading) = monitor.readings.try_recv()
+            && let Ok(sample) = monitor.readings.try_recv()
         {
-            *self.readings.borrow_mut() = reading;
+            if self.widget.borrow().is_none()
+                && let Some(reading) = sample.readings
+            {
+                *self.readings.borrow_mut() = reading;
+            }
+            *self.details.borrow_mut() = sample.details;
         }
-        let reading = self.readings.borrow();
-        let [cpu, gpu, ram] = [reading.cpu, reading.gpu, reading.ram]
-            .map(|value| value.map_or_else(|| "—".into(), |value| format!("{value} %")));
         if self.tab.get() == Tab::System
             && let Some(toolbar) = self.toolbar.get()
         {
-            let update = |handle, text: &str| {
-                if get_text(handle) != text {
-                    set_text(handle, text);
-                }
-            };
-            for (handle, value) in toolbar.meters.into_iter().zip([&cpu, &gpu, &ram]) {
-                update(handle, value);
-            }
-            let memory = reading.ram_bytes.map_or_else(String::new, |(used, total)| {
-                const GIB: f64 = 1_073_741_824.0;
-                format!("{:.1} / {:.1} GiB", used as f64 / GIB, total as f64 / GIB)
-            });
-            update(toolbar.memory, &memory);
-            let mouse = reading.mouse.map_or_else(
+            let mouse = self.readings.borrow().mouse.map_or_else(
                 || "Akku nicht verfügbar".into(),
                 |battery| {
                     let charging = if battery.charging { " · Lädt" } else { "" };
                     format!("{} %{charging}", battery.percent)
                 },
             );
-            update(toolbar.mouse, &mouse);
+            if get_text(toolbar.mouse) != mouse {
+                set_text(toolbar.mouse, &mouse);
+            }
+            let height = system::bottom(&self.details.borrow()) + 24;
+            if self.height.replace(height) != height {
+                self.position(parent, self.scroll.get());
+            } else {
+                let area = RECT {
+                    left: self.left.get() + 24,
+                    top: system::CARDS_TOP - self.scroll.get(),
+                    right: self.left.get() + WIDTH,
+                    bottom: height - self.scroll.get(),
+                };
+                unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(parent, &area, 0) };
+            }
         }
     }
 
@@ -753,7 +760,8 @@ impl Window {
             }
         } else if let Some(reading) = reading {
             *self.readings.borrow_mut() = reading;
-            self.update_system_info();
+            drop(widget);
+            self.update_system_info(parent);
         }
     }
 
@@ -1265,9 +1273,14 @@ impl Window {
         self.theme.draw_background(dc, &paint.rcPaint);
         native::draw_panel(dc, x - SIDEBAR_WIDTH + 24, 24, 148, 206);
         if self.tab.get() == Tab::System {
-            for index in 0..3 {
-                native::draw_panel(dc, x + 24 + 296 * index, 98 - scroll, 284, 126);
-            }
+            system::paint(
+                dc,
+                &self.theme,
+                x,
+                scroll,
+                &self.readings.borrow(),
+                &self.details.borrow(),
+            );
             let [left, top, width, height] = SYSTEM_PANEL;
             native::draw_panel(dc, x + left, top - scroll, width, height);
             unsafe { EndPaint(window, &paint) };
@@ -1434,7 +1447,7 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 READINGS_READY => {
-                    state.update_system_info();
+                    state.update_system_info(window);
                     return 0;
                 }
                 taskbar::COMPANION_UPDATE => {

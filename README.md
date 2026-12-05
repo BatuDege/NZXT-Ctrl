@@ -10,6 +10,7 @@ NZXT Ctrl ist eine Windows-Desktopanwendung zur Steuerung der RGB-Beleuchtung un
 - Beleuchtungsprofile mit Farbe, Helligkeit und Ein-/Aus-Zustand speichern und laden.
 - Beim RGB & Fan Controller V2 die aktuelle Drehzahl und den Ansteuerungswert in Prozent auslesen sowie einen manuellen Sollwert pro Lüfterkanal setzen.
 - Unter **Systeminfo** die aktuelle Auslastung von CPU, GPU und RAM anzeigen. Im Abschnitt **Taskleiste** lassen sich **CPU, GPU und RAM** gemeinsam und der **Mausakku** separat einschalten. Wenn das System-Widget keinen Platz findet, zeigt BatteryHub die Auslastung im Infobereich der Taskleiste an. Solange mindestens ein BatteryHub-Widget aktiv ist, nutzt auch der Tab die Messwerte von BatteryHub. Beim Beenden von NZXT Ctrl verschwinden beide Widgets.
+- Der Tab zeigt Auslastungsringe, CPU- und GPU-Sensordaten, belegten und verfügbaren RAM sowie den Windows-Systemcache. Darunter stehen die lokalen IP-Adressen und Übertragungsraten aktiver Netzwerkadapter sowie belegter und freier Platz lokaler Laufwerke. SSD und HDD werden gekennzeichnet, wenn Windows die Geräteart meldet.
 - Akku und Ladestatus der **NZXT Lift Elite Wireless** über den 2,4-GHz-Dongle (`1E71:2101`) oder das USB-Kabel (`1E71:2129`) unter **Systeminfo** anzeigen. **Akkuübersicht öffnen** zeigt auch bei ausgeschaltetem Taskleisten-Widget Geräteinformationen, Verlauf und Statistik. Das HID-Telemetrieprotokoll ist bei [HaloBattery](https://github.com/HeyOkay/HaloBattery/blob/main/docs/protocols.md#nzxt-lift-elite-wireless-1e712101) dokumentiert.
 
 ## Unterstützte Controller
@@ -39,6 +40,10 @@ cargo build --release --locked
 ```
 
 Das Skript baut [BatteryHub v2.6](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/v2.6) als separaten Begleitprozess und legt `batteryhub-nzxt.exe` neben NZXT Ctrl in `target\debug` und `target\release` ab. Mit `-SourceRepository <Pfad>` kann ein vorhandener BatteryHub-Clone verwendet werden. Die Optionen dieses Begleitprozesses liegen unter `HKCU\Software\BatteryHub\NZXT-Ctrl`. Der BatteryHub-Quellcode steht unter GPL-3.0-or-later. Der genaue Quellstand ist im Build-Skript verankert, und [batteryhub.patch](integration/batteryhub.patch) enthält die Änderungen für NZXT Ctrl.
+
+### Hardware-Sensoren
+
+Für CPU-Pakettemperatur und zusätzliche GPU- und Lüftersensoren kann NZXT Ctrl [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) über seinen lokalen Webserver auf `127.0.0.1:8085` auslesen. Gibt es keinen Paketwert, wird der Mittelwert der verfügbaren CPU-Kerntemperaturen angezeigt. Ein NZXT-Controllerkanal namens **CPU** oder **CPU-Lüfter** kann die CPU-Drehzahl ebenfalls liefern. Bei Nvidia-GPUs stehen Temperatur, Grafiktakt und Lüfter-Sollwert alternativ über den Grafiktreiber zur Verfügung. Ein Gedankenstrich zeigt einen fehlenden Messwert an.
 
 ## Bedienung
 

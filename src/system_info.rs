@@ -1,8 +1,15 @@
-use crate::hid::{MouseBattery, lift_elite_battery};
+mod hardware;
+mod resources;
+
+use crate::hid::{Controller, MouseBattery, lift_elite_battery};
+use hardware::{Hardware, Nvidia};
+use resources::Network;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::io;
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,34 +31,88 @@ pub struct Readings {
     pub mouse: Option<MouseBattery>,
 }
 
+#[derive(Default)]
+pub struct Details {
+    pub hardware: Hardware,
+    pub cpu_mhz: Option<u32>,
+    pub ram_cache: Option<u64>,
+    pub adapters: Vec<resources::Adapter>,
+    pub volumes: Vec<resources::Volume>,
+}
+
+pub struct Sample {
+    pub readings: Option<Readings>,
+    pub details: Details,
+}
+
 pub struct Monitor {
-    pub readings: Receiver<Readings>,
+    pub readings: Receiver<Sample>,
+    companion: Arc<AtomicBool>,
     _stop: Sender<()>,
 }
 
 impl Monitor {
-    pub fn start(window: HWND) -> io::Result<Self> {
+    pub fn start(
+        window: HWND,
+        with_companion: bool,
+        cpu_fan: Option<(Controller, u8)>,
+    ) -> io::Result<Self> {
         let (stop, stopped) = mpsc::channel::<()>();
         let (send, readings) = mpsc::sync_channel(1);
+        let companion = Arc::new(AtomicBool::new(with_companion));
+        let shared = Arc::clone(&companion);
         let window = window as usize;
         thread::Builder::new().spawn(move || {
-            let gpu = GpuQuery::open();
+            let counters = Counters::open();
             let mut cpu = cpu_times();
             let mut mouse = None;
             let mut next_mouse = Instant::now();
+            let mut network = Network::default();
+            let mut hardware = Hardware::default();
+            let nvidia = Nvidia::open();
+            let mut volumes = Vec::new();
+            let mut next_hardware = Instant::now();
+            let mut next_storage = Instant::now();
             loop {
                 let now = Instant::now();
-                if now >= next_mouse {
+                let with_companion = shared.load(Ordering::Relaxed);
+                if !with_companion && now >= next_mouse {
                     mouse = lift_elite_battery();
                     next_mouse = now + Duration::from_secs(10);
                 }
-                let reading = Readings {
-                    cpu: cpu_usage(&mut cpu),
-                    gpu: gpu.as_ref().and_then(GpuQuery::usage),
-                    mouse,
-                    ..memory_usage()
+                let counters = counters.as_ref().filter(|c| c.collect());
+                let cpu = cpu_usage(&mut cpu);
+                if now >= next_hardware {
+                    hardware = Hardware::read(nvidia.as_ref());
+                    if hardware.cpu_fan_rpm.is_none()
+                        && let Some((device, channel)) = &cpu_fan
+                        && let Ok(status) = device.fan_status()
+                    {
+                        hardware.cpu_fan_rpm =
+                            Some(u32::from(status[usize::from(*channel - 1)].rpm));
+                    }
+                    next_hardware = Instant::now() + Duration::from_secs(5);
+                }
+                if now >= next_storage {
+                    volumes = resources::volumes();
+                    next_storage = Instant::now() + Duration::from_secs(15);
+                }
+                let sample = Sample {
+                    readings: (!with_companion).then(|| Readings {
+                        cpu,
+                        gpu: counters.and_then(Counters::gpu_usage),
+                        mouse,
+                        ..memory_usage()
+                    }),
+                    details: Details {
+                        hardware: hardware.clone(),
+                        cpu_mhz: counters.and_then(Counters::cpu_mhz),
+                        ram_cache: resources::system_cache(),
+                        adapters: network.read(),
+                        volumes: volumes.clone(),
+                    },
                 };
-                match send.try_send(reading) {
+                match send.try_send(sample) {
                     Ok(()) | Err(TrySendError::Full(_)) => unsafe {
                         PostMessageW(window as HWND, READINGS_READY, 0, 0);
                     },
@@ -66,8 +127,13 @@ impl Monitor {
         })?;
         Ok(Self {
             readings,
+            companion,
             _stop: stop,
         })
+    }
+
+    pub fn set_companion(&self, running: bool) {
+        self.companion.store(running, Ordering::Relaxed);
     }
 }
 
@@ -109,40 +175,66 @@ fn memory_usage() -> Readings {
     }
 }
 
-struct GpuQuery {
+struct Counters {
     query: PDH_HQUERY,
-    counter: PDH_HCOUNTER,
+    gpu: PDH_HCOUNTER,
+    cpu_frequency: PDH_HCOUNTER,
 }
 
-impl GpuQuery {
+impl Counters {
     fn open() -> Option<Self> {
         let mut handles = Self {
             query: null_mut(),
-            counter: null_mut(),
+            gpu: null_mut(),
+            cpu_frequency: null_mut(),
         };
         unsafe {
-            if PdhOpenQueryW(null(), 0, &mut handles.query) != 0
-                || PdhAddEnglishCounterW(
-                    handles.query,
-                    w!(r"\GPU Engine(*)\Utilization Percentage"),
-                    0,
-                    &mut handles.counter,
-                ) != 0
-            {
+            if PdhOpenQueryW(null(), 0, &mut handles.query) != 0 {
                 return None;
             }
+            PdhAddEnglishCounterW(
+                handles.query,
+                w!(r"\GPU Engine(*)\Utilization Percentage"),
+                0,
+                &mut handles.gpu,
+            );
+            PdhAddEnglishCounterW(
+                handles.query,
+                w!(r"\Processor Information(_Total)\Processor Frequency"),
+                0,
+                &mut handles.cpu_frequency,
+            );
             PdhCollectQueryData(handles.query);
         }
         Some(handles)
     }
 
-    fn usage(&self) -> Option<u8> {
-        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+    fn collect(&self) -> bool {
+        unsafe { PdhCollectQueryData(self.query) == 0 }
+    }
+
+    fn cpu_mhz(&self) -> Option<u32> {
+        if self.cpu_frequency.is_null() {
+            return None;
+        }
+        let mut value = PDH_FMT_COUNTERVALUE::default();
+        let status = unsafe {
+            PdhGetFormattedCounterValue(self.cpu_frequency, PDH_FMT_LONG, null_mut(), &mut value)
+        };
+        if status != 0 || !matches!(value.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA) {
+            return None;
+        }
+        let mhz = unsafe { value.Anonymous.longValue };
+        (mhz > 0).then_some(mhz as u32)
+    }
+
+    fn gpu_usage(&self) -> Option<u8> {
+        if self.gpu.is_null() {
             return None;
         }
         let (mut bytes, mut count) = (0, 0);
         let read = |bytes: &mut u32, count: &mut u32, buffer| unsafe {
-            PdhGetFormattedCounterArrayA(self.counter, PDH_FMT_DOUBLE, bytes, count, buffer)
+            PdhGetFormattedCounterArrayA(self.gpu, PDH_FMT_DOUBLE, bytes, count, buffer)
         };
         match read(&mut bytes, &mut count, null_mut()) {
             PDH_MORE_DATA => {}
@@ -187,7 +279,7 @@ impl GpuQuery {
     }
 }
 
-impl Drop for GpuQuery {
+impl Drop for Counters {
     fn drop(&mut self) {
         if !self.query.is_null() {
             unsafe { PdhCloseQuery(self.query) };
