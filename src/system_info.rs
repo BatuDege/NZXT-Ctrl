@@ -1,10 +1,10 @@
 mod hardware;
-mod hwinfo;
+mod pawnio;
 mod resources;
 
-use crate::hid::{Controller, MouseBattery, lift_elite_battery};
-pub use hardware::cpu_fan_rank;
+use crate::hid::{MouseBattery, lift_elite_battery};
 use hardware::{Hardware, Nvidia};
+use pawnio::CpuSensors;
 use resources::Network;
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -38,7 +38,8 @@ pub struct Readings {
 #[derive(Default)]
 pub struct Details {
     pub hardware: Hardware,
-    pub cpu_fan_note: Option<&'static str>,
+    pub hardware_sampled: Option<Instant>,
+    pub cpu_sensor_note: Option<&'static str>,
     pub cpu_mhz: Option<u32>,
     pub ram_cache: Option<u64>,
     pub adapters: Vec<resources::Adapter>,
@@ -57,12 +58,7 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn start(
-        window: HWND,
-        with_companion: bool,
-        cpu_fan: Option<(Controller, u8)>,
-        has_fan_controller: bool,
-    ) -> io::Result<Self> {
+    pub fn start(window: HWND, with_companion: bool) -> io::Result<Self> {
         let (stop, stopped) = mpsc::channel::<()>();
         let (send, readings) = mpsc::sync_channel(1);
         let companion = Arc::new(AtomicBool::new(with_companion));
@@ -75,7 +71,9 @@ impl Monitor {
             let mut next_mouse = Instant::now();
             let mut network = Network::default();
             let mut hardware = Hardware::default();
-            let mut cpu_fan_note = None;
+            let mut hardware_sampled = None;
+            let mut cpu_sensors = CpuSensors::open();
+            let cpu_sensor_note = cpu_sensors.as_ref().err().copied();
             let nvidia = Nvidia::open();
             let mut volumes = Vec::new();
             let mut next_hardware = Instant::now();
@@ -90,25 +88,16 @@ impl Monitor {
                 let counters = counters.as_ref().filter(|c| c.collect());
                 let cpu = cpu_usage(&mut cpu);
                 if now >= next_hardware {
-                    hardware = Hardware::read(nvidia.as_ref());
-                    cpu_fan_note = None;
-                    if hardware.cpu_fan_rpm.is_none() {
-                        if let Some((device, channel)) = &cpu_fan {
-                            match device.fan_status() {
-                                Ok(status) => {
-                                    hardware.cpu_fan_rpm =
-                                        Some(u32::from(status[usize::from(*channel - 1)].rpm));
-                                }
-                                Err(error) if error.raw_os_error() == Some(32) => {
-                                    cpu_fan_note = Some("USB belegt");
-                                }
-                                Err(_) => cpu_fan_note = Some("Nicht lesbar"),
-                            }
-                        } else if has_fan_controller {
-                            cpu_fan_note = Some("Kanal fehlt");
-                        }
+                    hardware = Hardware::default();
+                    if let Ok(sensor) = &mut cpu_sensors {
+                        hardware.cpu_temperature = sensor.temperature();
+                        hardware.cpu_watts = sensor.package_watts();
                     }
-                    next_hardware = Instant::now() + Duration::from_secs(5);
+                    if let Some(nvidia) = &nvidia {
+                        nvidia.read(&mut hardware);
+                    }
+                    hardware_sampled = Some(Instant::now());
+                    next_hardware = Instant::now() + Duration::from_secs(2);
                 }
                 if now >= next_storage {
                     volumes = resources::volumes();
@@ -123,7 +112,8 @@ impl Monitor {
                     }),
                     details: Details {
                         hardware: hardware.clone(),
-                        cpu_fan_note,
+                        hardware_sampled,
+                        cpu_sensor_note,
                         cpu_mhz: counters.and_then(Counters::cpu_mhz),
                         ram_cache: resources::system_cache(),
                         adapters: network.read(),

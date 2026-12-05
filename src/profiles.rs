@@ -1,3 +1,4 @@
+use crate::fans::FanSettings;
 use crate::lighting::Color;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -40,6 +41,7 @@ pub struct Profiles {
     pub names: BTreeMap<String, String>,
     pub saved: BTreeMap<String, ChannelSettings>,
     pub active: Option<String>,
+    pub fans: BTreeMap<String, FanSettings>,
 }
 
 impl Profiles {
@@ -98,6 +100,11 @@ mod tests {
         };
         profiles.remember_name("2020:controller/1", " Back ");
         profiles.remember_name("fan/2020:controller/1", " Vorne ");
+        let fan = FanSettings {
+            mode: crate::fans::FanMode::Gpu,
+            ..FanSettings::default()
+        };
+        profiles.fans.insert("fan/2020:controller/1".into(), fan);
         profiles.saved.insert(
             "Abends".into(),
             BTreeMap::from([
@@ -109,10 +116,18 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&profiles).unwrap()).unwrap();
         assert_eq!(decoded.names["2020:controller/1"], "Back");
         assert_eq!(decoded.names["fan/2020:controller/1"], "Vorne");
+        assert_eq!(decoded.fans["fan/2020:controller/1"], fan);
         assert_eq!(decoded.saved["Abends"]["2020:controller/1"], dimmed);
         assert_eq!(
             decoded.saved["Abends"]["2012:controller/1"].output(),
             Color::BLACK
         );
+    }
+
+    #[test]
+    fn existing_profiles_do_not_apply_new_fan_settings() {
+        let profiles: Profiles =
+            serde_json::from_str(r#"{"names":{},"saved":{},"active":null}"#).unwrap();
+        assert!(profiles.fans.is_empty());
     }
 }

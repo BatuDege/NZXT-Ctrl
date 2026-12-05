@@ -236,6 +236,20 @@ impl Layout {
         Ok(handle)
     }
 
+    pub fn choices(&mut self, items: &[&str], bounds: [i32; 4], font: HFONT) -> io::Result<HWND> {
+        let handle = self.add(
+            w!("COMBOBOX"),
+            "",
+            WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+            bounds,
+            font,
+        )?;
+        for item in items {
+            unsafe { SendMessageW(handle, CB_ADDSTRING, 0, wide(item).as_ptr() as isize) };
+        }
+        Ok(handle)
+    }
+
     pub fn position(&self, left: i32, scroll: i32) {
         // The parent repaints the complete control tree after every layout has moved.
         // Copying pixels here can transfer parts of a sibling into its new position.

@@ -1,20 +1,19 @@
+mod fan;
 mod native;
 mod picker;
 mod system;
 mod taskbar;
 
-use crate::fans::{FAN_CHANNELS, FanStatus};
 use crate::hid::{Controller, controllers};
 use crate::lighting::Color;
 use crate::profiles::{ChannelSettings, Profiles, Setting};
 use crate::system_info::{Details, Monitor, READINGS_READY, Readings};
+use fan::{FanPoll, FanRow};
 use native::{Layout, Theme, WIDTH, get_text, set_text, wide};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -32,7 +31,6 @@ const APP_ICON_RESOURCE_ID: u16 = 101;
 const BRIGHTNESS_DELAY_MS: u32 = 350;
 const FAN_TIMER_ID: usize = 1;
 const FAN_TIMER_TICK_MS: u32 = 150;
-const FAN_READ_INTERVAL: Duration = Duration::from_secs(3);
 const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 86];
 const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 86];
 const DEVICES_TOP: i32 = 260;
@@ -96,15 +94,6 @@ impl Row {
             unsafe { KillTimer(parent, self.brightness as usize) };
         }
     }
-}
-
-struct FanRow {
-    channel: u8,
-    name_key: String,
-    name: HWND,
-    duty: HWND,
-    apply: HWND,
-    status: HWND,
 }
 
 struct Group {
@@ -232,50 +221,26 @@ impl Group {
             let fan_channels = device.fan_channels();
             if fan_channels > 0 {
                 fan_layout.label(device.name, [99, fan_y + 19, 580, 30], theme.heading)?;
+                fan_layout.label(
+                    "Wähle pro Kanal eine Temperaturquelle oder einen manuellen Sollwert.",
+                    [99, fan_y + 46, 770, 20],
+                    theme.small,
+                )?;
                 let mut row_y = fan_y + 84;
                 fan_layout.label("Name", [154, row_y, 230, 20], theme.small)?;
-                fan_layout.label("Aktuell", [405, row_y, 200, 20], theme.small)?;
-                fan_layout.label("Sollwert", [627, row_y, 110, 20], theme.small)?;
+                fan_layout.label("Aktuell", [405, row_y, 182, 20], theme.small)?;
+                fan_layout.label("Steuerung", [596, row_y, 151, 20], theme.small)?;
                 row_y += 26;
                 for channel in 1..=fan_channels {
-                    fan_layout.label(
-                        &format!("Lüfter {channel:02}"),
-                        [48, row_y + 7, 100, 24],
-                        theme.normal,
-                    )?;
-                    let name_key = format!("fan/{}/{channel}", device.id);
-                    let name = fan_layout.edit(
-                        profiles
-                            .names
-                            .get(&name_key)
-                            .map(String::as_str)
-                            .unwrap_or(""),
-                        [154, row_y + 5, 230, 24],
-                        theme.normal,
-                        false,
-                    )?;
-                    unsafe {
-                        SendMessageW(
-                            name,
-                            windows_sys::Win32::UI::Controls::EM_SETCUEBANNER,
-                            0,
-                            w!("Lüfter benennen") as isize,
-                        )
-                    };
-                    let status = fan_layout.label("—", [405, row_y + 7, 200, 24], theme.normal)?;
-                    let duty = fan_layout.edit("", [627, row_y + 5, 56, 24], theme.normal, true)?;
-                    fan_layout.label("%", [691, row_y + 7, 25, 23], theme.small)?;
-                    let apply =
-                        fan_layout.button("Setzen", [767, row_y, 109, 34], theme.normal, false)?;
-                    fans.push(FanRow {
+                    fans.push(FanRow::create(
+                        &mut fan_layout,
+                        theme,
+                        &device,
                         channel,
-                        name_key,
-                        name,
-                        duty,
-                        apply,
-                        status,
-                    });
-                    row_y += 44;
+                        row_y,
+                        profiles,
+                    )?);
+                    row_y += 103;
                 }
                 fan_height = row_y - fan_y + 6;
             }
@@ -471,13 +436,6 @@ impl Scope {
     }
 }
 
-type FanReadings = Vec<(String, io::Result<[FanStatus; FAN_CHANNELS as usize]>)>;
-
-struct FanPoll {
-    receiver: Receiver<FanReadings>,
-    stale: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Lighting,
@@ -569,6 +527,7 @@ impl Window {
             group.fan_layout.clear();
         }
         groups.clear();
+        self.discard_fan_poll();
         let count = devices.len();
         let mut y = DEVICES_TOP;
         let mut fan_y = FAN_TOP;
@@ -616,7 +575,6 @@ impl Window {
             group.fan_layout.show(fans);
         }
         let last_fan = groups.iter().rfind(|group| group.fan_height > 0);
-        let poll_fans = fans && last_fan.is_some();
         if let Some(toolbar) = self.toolbar.get() {
             set_text(
                 toolbar.title,
@@ -658,47 +616,42 @@ impl Window {
         self.height.set(bottom + 24);
         drop(groups);
         self.position(parent, scroll);
-        self.request_fan_poll();
-        if poll_fans {
+        if let Err(error) = self.sync_monitor(parent) {
+            self.status(&error.to_string());
+        }
+        self.sync_fans(parent);
+    }
+
+    fn sync_fans(&self, parent: HWND) {
+        let active = self
+            .groups
+            .borrow()
+            .iter()
+            .flat_map(|group| &group.fans)
+            .any(|fan| self.tab.get() == Tab::Fans || fan.settings.get().is_some());
+        if active {
             if unsafe { SetTimer(parent, FAN_TIMER_ID, FAN_TIMER_TICK_MS, None) } == 0 {
-                self.status("Automatische Lüfterabfrage konnte nicht gestartet werden.");
+                self.status("Automatische Lüftersteuerung konnte nicht gestartet werden.");
             } else {
+                self.next_fan_poll.set(Instant::now());
                 self.poll_fans();
             }
         } else {
             unsafe { KillTimer(parent, FAN_TIMER_ID) };
-        }
-        if let Err(error) = self.sync_monitor(parent) {
-            self.status(&error.to_string());
         }
     }
 
     fn sync_monitor(&self, parent: HWND) -> io::Result<()> {
         let companion = self.widget.borrow().is_some();
         let mut monitor = self.monitor.borrow_mut();
-        if self.tab.get() != Tab::System {
-            monitor.take();
+        if self.tab.get() != Tab::System && !self.has_curves() {
+            if monitor.take().is_some() {
+                self.details.borrow_mut().hardware_sampled = None;
+            }
         } else if let Some(monitor) = monitor.as_ref() {
             monitor.set_companion(companion);
         } else {
-            let groups = self.groups.borrow();
-            let has_fan_controller = groups.iter().any(|group| !group.fans.is_empty());
-            let cpu_fan = groups
-                .iter()
-                .flat_map(|group| {
-                    group.fans.iter().filter_map(|fan| {
-                        let rank = crate::system_info::cpu_fan_rank(&get_text(fan.name))?;
-                        Some((rank, (&group.device, fan.channel)))
-                    })
-                })
-                .min_by_key(|(rank, _)| *rank)
-                .map(|(_, (device, channel))| (device.clone(), channel));
-            *monitor = Some(Monitor::start(
-                parent,
-                companion,
-                cpu_fan,
-                has_fan_controller,
-            )?);
+            *monitor = Some(Monitor::start(parent, companion)?);
         }
         drop(monitor);
         self.update_system_info(parent);
@@ -780,85 +733,6 @@ impl Window {
             ] {
                 native::update_power(toggle, active);
                 unsafe { EnableWindow(toggle, enabled.into()) };
-            }
-        }
-    }
-
-    fn request_fan_poll(&self) {
-        if let Some(poll) = self.fan_poll.borrow_mut().as_mut() {
-            poll.stale = true;
-        }
-        self.next_fan_poll.set(Instant::now());
-    }
-
-    fn poll_fans(&self) {
-        if self.tab.get() != Tab::Fans {
-            return;
-        }
-        let mut pending = self.fan_poll.borrow_mut();
-        if let Some(poll) = pending.as_ref() {
-            match poll.receiver.try_recv() {
-                Ok(readings) if !poll.stale => self.show_fan_readings(readings),
-                Ok(_) | Err(TryRecvError::Disconnected) => {}
-                Err(TryRecvError::Empty) => return,
-            }
-            *pending = None;
-        }
-        let now = Instant::now();
-        if now < self.next_fan_poll.get() {
-            return;
-        }
-        let devices: Vec<_> = self
-            .groups
-            .borrow()
-            .iter()
-            .filter(|group| !group.fans.is_empty())
-            .map(|group| group.device.clone())
-            .collect();
-        if devices.is_empty() {
-            return;
-        }
-        self.next_fan_poll.set(now + FAN_READ_INTERVAL);
-        let (sender, receiver) = mpsc::channel();
-        let worker = thread::Builder::new().spawn(move || {
-            let readings = devices
-                .into_iter()
-                .map(|device| {
-                    let status = device.fan_status();
-                    (device.id, status)
-                })
-                .collect();
-            let _ = sender.send(readings);
-        });
-        if worker.is_ok() {
-            *pending = Some(FanPoll {
-                receiver,
-                stale: false,
-            });
-        } else {
-            self.status("Lüfterabfrage konnte nicht gestartet werden.");
-        }
-    }
-
-    fn show_fan_readings(&self, readings: FanReadings) {
-        let groups = self.groups.borrow();
-        for (id, reading) in readings {
-            if let Some(group) = groups.iter().find(|group| group.device.id == id) {
-                match reading {
-                    Ok(status) => {
-                        for (fan, status) in group.fans.iter().zip(status) {
-                            set_text(
-                                fan.status,
-                                &format!("{} U/min · {} %", status.rpm, status.duty),
-                            );
-                        }
-                    }
-                    Err(_) => {
-                        for fan in &group.fans {
-                            set_text(fan.status, "Nicht verfügbar");
-                        }
-                    }
-                }
             }
         }
     }
@@ -1155,8 +1029,14 @@ impl Window {
         for (index, group) in groups.iter().enumerate() {
             if notification == EN_KILLFOCUS as usize {
                 if let Some(fan) = group.fans.iter().find(|fan| source == fan.name) {
-                    return self.name_changed(fan.name, &fan.name_key, "Lüftername gespeichert.");
+                    return self.name_changed(fan.name, &fan.key, "Lüftername gespeichert.");
                 }
+            }
+            if notification == CBN_SELCHANGE as usize
+                && let Some(fan) = group.fans.iter().find(|fan| source == fan.mode)
+            {
+                fan.update_mode();
+                return Ok(());
             }
             if notification == BN_CLICKED as usize {
                 if source == group.off {
@@ -1166,25 +1046,18 @@ impl Window {
                     return self.pick_color(parent, Scope::Group(index));
                 }
                 if let Some(fan) = group.fans.iter().find(|fan| source == fan.apply) {
-                    let channel = fan.channel;
-                    let duty = get_text(fan.duty)
-                        .trim()
-                        .parse::<u8>()
-                        .ok()
-                        .filter(|value| *value <= 100)
-                        .ok_or_else(|| {
-                            io::Error::other(format!(
-                                "Lüfter {channel:02} – Sollwert muss zwischen 0 und 100 % liegen."
-                            ))
-                        })?;
-                    group.device.set_fan_duty(channel, duty).map_err(|error| {
-                        io::Error::other(format!("Lüfter {channel:02} – {error}"))
+                    let settings = fan.edited_settings()?;
+                    self.update_store(|data| {
+                        data.fans.insert(fan.key.clone(), settings);
                     })?;
-                    self.request_fan_poll();
-                    set_text(fan.status, "—");
+                    fan.set_settings(settings);
                     self.status(&format!(
-                        "Lüfter {channel:02} · Sollwert {duty} % gesendet."
+                        "Lüfter {:02} · Steuerung gespeichert.",
+                        fan.channel
                     ));
+                    let monitor = self.sync_monitor(parent);
+                    self.sync_fans(parent);
+                    monitor?;
                     return Ok(());
                 }
             }

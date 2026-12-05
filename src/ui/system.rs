@@ -15,14 +15,6 @@ pub fn bottom(details: &Details) -> i32 {
 
 pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detail: &Details) {
     let hw = &detail.hardware;
-    let cpu_fan = hw
-        .cpu_fan_rpm
-        .map(|value| format!("{value} U/min"))
-        .or_else(|| Some(detail.cpu_fan_note.unwrap_or("Sensor fehlt").into()));
-    let gpu_fan = hw
-        .gpu_fan_rpm
-        .map(|value| format!("{value} U/min"))
-        .or_else(|| hw.gpu_fan_percent.map(|value| format!("{value} % Soll")));
     let used = load.ram_bytes.map(|(used, _)| gib(used));
     let available = load
         .ram_bytes
@@ -34,10 +26,11 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
             [
                 (
                     "Temperatur",
-                    celsius(hw.cpu_temperature).or_else(|| Some("Sensor fehlt".into())),
+                    celsius(hw.cpu_temperature)
+                        .or_else(|| detail.cpu_sensor_note.map(String::from)),
                 ),
                 ("Ø-Takt", frequency(detail.cpu_mhz)),
-                ("Lüfter", cpu_fan),
+                ("Leistung", watts(hw.cpu_watts)),
             ],
         ),
         (
@@ -46,7 +39,7 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
             [
                 ("Temperatur", celsius(hw.gpu_temperature)),
                 ("Takt", frequency(hw.gpu_mhz)),
-                ("Lüfter", gpu_fan),
+                ("Leistung", watts(hw.gpu_watts)),
             ],
         ),
         (
@@ -78,7 +71,7 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
                 dc,
                 theme.small,
                 native::MUTED,
-                [left + 109, top, 80, 22],
+                [left + 109, top, 72, 22],
                 DT_LEFT,
                 label,
             );
@@ -86,7 +79,7 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
                 dc,
                 theme.normal,
                 native::TEXT,
-                [left + 189, top, 79, 22],
+                [left + 181, top, 87, 22],
                 DT_RIGHT,
                 value.as_deref().unwrap_or("—"),
             );
@@ -267,6 +260,10 @@ fn frequency(mhz: Option<u32>) -> Option<String> {
 
 fn celsius(value: Option<f64>) -> Option<String> {
     value.map(|value| format!("{value:.0} °C"))
+}
+
+fn watts(value: Option<f64>) -> Option<String> {
+    value.map(|value| format!("{value:.1} W").replace('.', ","))
 }
 
 fn rate(bytes_per_second: f64) -> String {

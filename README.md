@@ -8,7 +8,7 @@ NZXT Ctrl ist eine Windows-Desktopanwendung zur Steuerung der RGB-Beleuchtung un
 - Beleuchtung je Kanal dimmen und ein- oder ausschalten. Farben lassen sich auch für einen ganzen Controller oder für alle erkannten Kanäle setzen.
 - Belegte RGB-Anschlüsse und erkanntes Zubehör anzeigen sowie Kanäle benennen.
 - Beleuchtungsprofile mit Farbe, Helligkeit und Ein-/Aus-Zustand speichern und laden.
-- Beim RGB & Fan Controller V2 die aktuelle Drehzahl und den Ansteuerungswert in Prozent auslesen sowie einen manuellen Sollwert pro Lüfterkanal setzen.
+- Beim RGB & Fan Controller V2 pro Lüfterkanal Drehzahl und Ansteuerung anzeigen und einen manuellen Sollwert oder eine temperaturgesteuerte CPU- oder GPU-Lüfterkurve wählen.
 - Unter **Systeminfo** die aktuelle Auslastung von CPU, GPU und RAM anzeigen. Im Abschnitt **Taskleiste** lassen sich **CPU, GPU und RAM** gemeinsam und der **Mausakku** separat einschalten. Wenn das System-Widget keinen Platz findet, zeigt BatteryHub die Auslastung im Infobereich der Taskleiste an. Solange mindestens ein BatteryHub-Widget aktiv ist, nutzt auch der Tab die Messwerte von BatteryHub. Beim Beenden von NZXT Ctrl verschwinden beide Widgets.
 - Der Tab zeigt Auslastungsringe, CPU- und GPU-Sensordaten, belegten und verfügbaren RAM sowie den Windows-Systemcache. Darunter stehen die lokalen IP-Adressen und Übertragungsraten aktiver Netzwerkadapter sowie belegter und freier Platz lokaler Laufwerke. SSD und HDD werden gekennzeichnet, wenn Windows die Geräteart meldet.
 - Akku und Ladestatus der **NZXT Lift Elite Wireless** über den 2,4-GHz-Dongle (`1E71:2101`) oder das USB-Kabel (`1E71:2129`) unter **Systeminfo** anzeigen. **Akkuübersicht öffnen** zeigt auch bei ausgeschaltetem Taskleisten-Widget Geräteinformationen, Verlauf und Statistik. Das HID-Telemetrieprotokoll ist bei [HaloBattery](https://github.com/HeyOkay/HaloBattery/blob/main/docs/protocols.md#nzxt-lift-elite-wireless-1e712101) dokumentiert.
@@ -43,17 +43,19 @@ Das Skript baut [BatteryHub v2.6](https://github.com/ferloom/Wireless-Device-Bat
 
 ### Hardware-Sensoren
 
-Für CPU-Pakettemperatur und zusätzliche GPU- und Lüftersensoren kann NZXT Ctrl [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) über seinen lokalen Webserver auf `127.0.0.1:8085` auslesen. Gibt es keinen Paketwert, wird der Mittelwert der verfügbaren CPU-Kerntemperaturen angezeigt. Ein NZXT-Controllerkanal namens **CPU** oder **CPU-Lüfter** kann die CPU-Drehzahl ebenfalls liefern. Bei Nvidia-GPUs stehen Temperatur, Grafiktakt und Lüfter-Sollwert alternativ über den Grafiktreiber zur Verfügung. Ein Gedankenstrich zeigt einen fehlenden Messwert an.
+Auf unterstützten Intel-x64-Prozessoren liest NZXT Ctrl die CPU-Pakettemperatur und die RAPL-Paketenergie über den installierten [PawnIO-Treiber](https://pawnio.eu/) und das mitgelieferte, signierte IntelMSR-Modul. Die mittlere Paketleistung wird aus zwei Energiemessungen berechnet. Wenn **Admin nötig** angezeigt wird, starte NZXT Ctrl als Administrator. Eine CPU-Lüfterkurve verwendet dieselbe Pakettemperatur und greift bei fehlenden Sensordaten auf ihren manuellen Sollwert zurück.
 
-Für CPU-Temperatur und CPU-Lüfter kann NZXT Ctrl auch [HWiNFO](https://www.hwinfo.com/) im Sensorbetrieb mit aktiviertem **Shared Memory Support** auslesen. **Kanal fehlt** bedeutet, dass ein NZXT-Lüftercontroller erkannt wurde und in **Lüfter** eine CPU-Zuordnung fehlt. **USB belegt** bedeutet, dass ein anderes Programm den Controller geöffnet hält, etwa NZXT CAM. Der **Ø-Takt** ist eine Schätzung aus dem Windows-Leistungszähler und dem CPU-Nenntakt.
+Bei Nvidia-Grafikkarten liefert NVML die GPU-Temperatur, den Grafiktakt und die Leistungsaufnahme der Karte. Der CPU-**Ø-Takt** ist eine Schätzung aus dem Windows-Leistungszähler und dem CPU-Nenntakt. Ein Gedankenstrich zeigt einen fehlenden Messwert an.
 
 ## Bedienung
 
 1. Öffne **Beleuchtung**, um Farben und Helligkeit einzustellen. Mit **Neu suchen** kannst du die Geräteliste nach dem Anschließen eines Controllers aktualisieren.
 2. Gib unter **Beleuchtungsprofil** einen Namen ein und klicke auf **Speichern**. Wähle anschließend ein gespeichertes Profil aus und klicke auf **Laden**, um es anzuwenden.
-3. Öffne für den RGB & Fan Controller V2 den Bereich **Lüfter**. **Status lesen** zeigt die aktuelle Drehzahl in U/min und die Ansteuerung in Prozent an. Gib einen Sollwert von 0 bis 100 Prozent ein und bestätige ihn mit **Setzen**.
+3. Öffne für den RGB & Fan Controller V2 den Bereich **Lüfter**. Die App zeigt die aktuelle Drehzahl in U/min und die Ansteuerung in Prozent an. Wähle pro Kanal **Manuell**, **CPU-Kurve** oder **GPU-Kurve**. Gib den festen Sollwert oder vier Kurvenpunkte in °C und Prozent ein und bestätige mit **Setzen**.
 
-Beleuchtungsprofile und Kanalnamen werden lokal unter `%LOCALAPPDATA%\NZXT-Ctrl\profiles.json` gespeichert.
+Zwischen zwei Kurvenpunkten berechnet die App den Sollwert linear. Unterhalb und oberhalb der Kurve gilt der jeweils nächste Endpunkt. Fehlt die gewählte Temperatur, setzt die App den Kanal auf 100 %, bis wieder ein Messwert vorliegt. Die Kurvensteuerung läuft in allen Tabs, solange NZXT Ctrl geöffnet ist.
+
+Beleuchtungsprofile, Kanalnamen und Lüftereinstellungen werden lokal unter `%LOCALAPPDATA%\NZXT-Ctrl\profiles.json` gespeichert. NZXT Ctrl wendet gespeicherte Lüftereinstellungen beim Start und nach **Neu suchen** an.
 
 ## Tests
 
