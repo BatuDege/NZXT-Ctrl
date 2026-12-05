@@ -26,6 +26,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
 
+// Matches the icon resource ID in assets/app-icon.rc.
+const APP_ICON_RESOURCE_ID: u16 = 101;
 const BRIGHTNESS_DELAY_MS: u32 = 350;
 const FAN_TIMER_ID: usize = 1;
 const FAN_TIMER_TICK_MS: u32 = 150;
@@ -1327,16 +1329,17 @@ fn confirm(parent: HWND, question: &str) -> bool {
 pub fn run() -> io::Result<()> {
     let instance = unsafe { GetModuleHandleW(null()) };
     let state = Box::new(Window::new());
-    let class = WNDCLASSW {
+    let class = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(window_proc),
         hInstance: instance,
         hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
-        hIcon: unsafe { LoadIconW(null_mut(), IDI_APPLICATION) },
+        hIcon: unsafe { LoadIconW(instance, APP_ICON_RESOURCE_ID as *const u16) },
         hbrBackground: state.theme.background,
         lpszClassName: w!("NzxtCtrlWindow"),
         ..Default::default()
     };
-    if unsafe { RegisterClassW(&class) } == 0 {
+    if unsafe { RegisterClassExW(&class) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let window = unsafe {
