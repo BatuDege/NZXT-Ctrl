@@ -681,17 +681,24 @@ impl Window {
         } else if let Some(monitor) = monitor.as_ref() {
             monitor.set_companion(companion);
         } else {
-            let cpu_fan = self.groups.borrow().iter().find_map(|group| {
-                group.fans.iter().find_map(|fan| {
-                    let name = get_text(fan.name).to_lowercase();
-                    let name = name.trim();
-                    (name == "cpu"
-                        || (name.contains("cpu")
-                            && (name.contains("fan") || name.contains("lüfter"))))
-                    .then(|| (group.device.clone(), fan.channel))
+            let groups = self.groups.borrow();
+            let has_fan_controller = groups.iter().any(|group| !group.fans.is_empty());
+            let cpu_fan = groups
+                .iter()
+                .flat_map(|group| {
+                    group.fans.iter().filter_map(|fan| {
+                        let rank = crate::system_info::cpu_fan_rank(&get_text(fan.name))?;
+                        Some((rank, (&group.device, fan.channel)))
+                    })
                 })
-            });
-            *monitor = Some(Monitor::start(parent, companion, cpu_fan)?);
+                .min_by_key(|(rank, _)| *rank)
+                .map(|(_, (device, channel))| (device.clone(), channel));
+            *monitor = Some(Monitor::start(
+                parent,
+                companion,
+                cpu_fan,
+                has_fan_controller,
+            )?);
         }
         drop(monitor);
         self.update_system_info(parent);

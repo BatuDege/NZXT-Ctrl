@@ -45,6 +45,8 @@ Das Skript baut [BatteryHub v2.6](https://github.com/ferloom/Wireless-Device-Bat
 
 Für CPU-Pakettemperatur und zusätzliche GPU- und Lüftersensoren kann NZXT Ctrl [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) über seinen lokalen Webserver auf `127.0.0.1:8085` auslesen. Gibt es keinen Paketwert, wird der Mittelwert der verfügbaren CPU-Kerntemperaturen angezeigt. Ein NZXT-Controllerkanal namens **CPU** oder **CPU-Lüfter** kann die CPU-Drehzahl ebenfalls liefern. Bei Nvidia-GPUs stehen Temperatur, Grafiktakt und Lüfter-Sollwert alternativ über den Grafiktreiber zur Verfügung. Ein Gedankenstrich zeigt einen fehlenden Messwert an.
 
+Für CPU-Temperatur und CPU-Lüfter kann NZXT Ctrl auch [HWiNFO](https://www.hwinfo.com/) im Sensorbetrieb mit aktiviertem **Shared Memory Support** auslesen. **Kanal fehlt** bedeutet, dass ein NZXT-Lüftercontroller erkannt wurde und in **Lüfter** eine CPU-Zuordnung fehlt. **USB belegt** bedeutet, dass ein anderes Programm den Controller geöffnet hält, etwa NZXT CAM. Der **Ø-Takt** ist eine Schätzung aus dem Windows-Leistungszähler und dem CPU-Nenntakt.
+
 ## Bedienung
 
 1. Öffne **Beleuchtung**, um Farben und Helligkeit einzustellen. Mit **Neu suchen** kannst du die Geräteliste nach dem Anschließen eines Controllers aktualisieren.

@@ -1,7 +1,9 @@
 mod hardware;
+mod hwinfo;
 mod resources;
 
 use crate::hid::{Controller, MouseBattery, lift_elite_battery};
+pub use hardware::cpu_fan_rank;
 use hardware::{Hardware, Nvidia};
 use resources::Network;
 use std::collections::HashMap;
@@ -15,12 +17,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{FILETIME, HWND};
 use windows_sys::Win32::System::Performance::*;
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows_sys::core::w;
 
 pub const READINGS_READY: u32 = WM_APP + 1;
+const PDH_FMT_NOCAP100: u32 = 0x8000;
 
 #[derive(Default)]
 pub struct Readings {
@@ -34,6 +38,7 @@ pub struct Readings {
 #[derive(Default)]
 pub struct Details {
     pub hardware: Hardware,
+    pub cpu_fan_note: Option<&'static str>,
     pub cpu_mhz: Option<u32>,
     pub ram_cache: Option<u64>,
     pub adapters: Vec<resources::Adapter>,
@@ -56,6 +61,7 @@ impl Monitor {
         window: HWND,
         with_companion: bool,
         cpu_fan: Option<(Controller, u8)>,
+        has_fan_controller: bool,
     ) -> io::Result<Self> {
         let (stop, stopped) = mpsc::channel::<()>();
         let (send, readings) = mpsc::sync_channel(1);
@@ -69,6 +75,7 @@ impl Monitor {
             let mut next_mouse = Instant::now();
             let mut network = Network::default();
             let mut hardware = Hardware::default();
+            let mut cpu_fan_note = None;
             let nvidia = Nvidia::open();
             let mut volumes = Vec::new();
             let mut next_hardware = Instant::now();
@@ -84,12 +91,22 @@ impl Monitor {
                 let cpu = cpu_usage(&mut cpu);
                 if now >= next_hardware {
                     hardware = Hardware::read(nvidia.as_ref());
-                    if hardware.cpu_fan_rpm.is_none()
-                        && let Some((device, channel)) = &cpu_fan
-                        && let Ok(status) = device.fan_status()
-                    {
-                        hardware.cpu_fan_rpm =
-                            Some(u32::from(status[usize::from(*channel - 1)].rpm));
+                    cpu_fan_note = None;
+                    if hardware.cpu_fan_rpm.is_none() {
+                        if let Some((device, channel)) = &cpu_fan {
+                            match device.fan_status() {
+                                Ok(status) => {
+                                    hardware.cpu_fan_rpm =
+                                        Some(u32::from(status[usize::from(*channel - 1)].rpm));
+                                }
+                                Err(error) if error.raw_os_error() == Some(32) => {
+                                    cpu_fan_note = Some("USB belegt");
+                                }
+                                Err(_) => cpu_fan_note = Some("Nicht lesbar"),
+                            }
+                        } else if has_fan_controller {
+                            cpu_fan_note = Some("Kanal fehlt");
+                        }
                     }
                     next_hardware = Instant::now() + Duration::from_secs(5);
                 }
@@ -106,6 +123,7 @@ impl Monitor {
                     }),
                     details: Details {
                         hardware: hardware.clone(),
+                        cpu_fan_note,
                         cpu_mhz: counters.and_then(Counters::cpu_mhz),
                         ram_cache: resources::system_cache(),
                         adapters: network.read(),
@@ -178,7 +196,8 @@ fn memory_usage() -> Readings {
 struct Counters {
     query: PDH_HQUERY,
     gpu: PDH_HCOUNTER,
-    cpu_frequency: PDH_HCOUNTER,
+    cpu_performance: PDH_HCOUNTER,
+    nominal_mhz: Option<u32>,
 }
 
 impl Counters {
@@ -186,7 +205,8 @@ impl Counters {
         let mut handles = Self {
             query: null_mut(),
             gpu: null_mut(),
-            cpu_frequency: null_mut(),
+            cpu_performance: null_mut(),
+            nominal_mhz: nominal_cpu_mhz(),
         };
         unsafe {
             if PdhOpenQueryW(null(), 0, &mut handles.query) != 0 {
@@ -200,9 +220,9 @@ impl Counters {
             );
             PdhAddEnglishCounterW(
                 handles.query,
-                w!(r"\Processor Information(_Total)\Processor Frequency"),
+                w!(r"\Processor Information(_Total)\% Processor Performance"),
                 0,
-                &mut handles.cpu_frequency,
+                &mut handles.cpu_performance,
             );
             PdhCollectQueryData(handles.query);
         }
@@ -214,18 +234,25 @@ impl Counters {
     }
 
     fn cpu_mhz(&self) -> Option<u32> {
-        if self.cpu_frequency.is_null() {
+        if self.cpu_performance.is_null() {
             return None;
         }
         let mut value = PDH_FMT_COUNTERVALUE::default();
         let status = unsafe {
-            PdhGetFormattedCounterValue(self.cpu_frequency, PDH_FMT_LONG, null_mut(), &mut value)
+            PdhGetFormattedCounterValue(
+                self.cpu_performance,
+                PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                null_mut(),
+                &mut value,
+            )
         };
         if status != 0 || !matches!(value.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA) {
             return None;
         }
-        let mhz = unsafe { value.Anonymous.longValue };
-        (mhz > 0).then_some(mhz as u32)
+        // The performance ratio is relative to the nominal clock and can exceed 100% in turbo.
+        let performance = unsafe { value.Anonymous.doubleValue };
+        let mhz = f64::from(self.nominal_mhz?) * performance / 100.0;
+        (0.0..=15_000.0).contains(&mhz).then(|| mhz.round() as u32)
     }
 
     fn gpu_usage(&self) -> Option<u8> {
@@ -277,6 +304,35 @@ impl Counters {
             .reduce(f64::max)
             .map(|value| value.min(100.0).round() as u8)
     }
+}
+
+fn nominal_cpu_mhz() -> Option<u32> {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::__cpuid;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::__cpuid;
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if __cpuid(0).eax >= 0x16 {
+        let mhz = __cpuid(0x16).eax & 0xffff;
+        if mhz != 0 {
+            return Some(mhz);
+        }
+    }
+
+    let mut mhz = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"),
+            w!("~MHz"),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            std::ptr::from_mut(&mut mhz).cast(),
+            &mut size,
+        )
+    };
+    (result == 0 && mhz != 0).then_some(mhz)
 }
 
 impl Drop for Counters {

@@ -32,11 +32,37 @@ impl Hardware {
         }
         let mut values = sensors.values;
         values.cpu_temperature = preferred_temperature(sensors.cpu_package, &sensors.cpu_cores);
+        if values.cpu_temperature.is_none() || values.cpu_fan_rpm.is_none() {
+            let (temperature, fan) = super::hwinfo::read();
+            values.cpu_temperature = values.cpu_temperature.or(temperature);
+            values.cpu_fan_rpm = values.cpu_fan_rpm.or(fan);
+        }
         values.gpu_temperature = preferred_temperature(sensors.gpu_core, &sensors.gpu_other);
         if let Some(nvidia) = nvidia {
             nvidia.fill_missing(&mut values);
         }
         values
+    }
+}
+
+pub fn cpu_fan_rank(name: &str) -> Option<u8> {
+    let name = name.to_lowercase().replace(['_', '-'], " ");
+    let words: Vec<_> = name.split_whitespace().collect();
+    if words.iter().any(|word| word.contains("pump")) {
+        return None;
+    }
+    match words.as_slice() {
+        ["cpu"] => Some(1),
+        words
+            if words.contains(&"cpu")
+                && words
+                    .iter()
+                    .any(|word| matches!(*word, "fan" | "lüfter" | "kühler")) =>
+        {
+            Some(0)
+        }
+        ["cpu", "opt"] => Some(2),
+        _ => None,
     }
 }
 
@@ -137,7 +163,7 @@ impl Node {
                         if gpu {
                             let slot = &mut sensors.values.gpu_fan_rpm;
                             *slot = Some(slot.map_or(rpm, |v| v.max(rpm)));
-                        } else if name.contains("cpu") && name.contains("fan") {
+                        } else if cpu_fan_rank(&name).is_some() {
                             let slot = &mut sensors.values.cpu_fan_rpm;
                             *slot = Some(slot.map_or(rpm, |v| v.max(rpm)));
                         }

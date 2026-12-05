@@ -15,7 +15,10 @@ pub fn bottom(details: &Details) -> i32 {
 
 pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detail: &Details) {
     let hw = &detail.hardware;
-    let cpu_fan = hw.cpu_fan_rpm.map(|value| format!("{value} U/min"));
+    let cpu_fan = hw
+        .cpu_fan_rpm
+        .map(|value| format!("{value} U/min"))
+        .or_else(|| Some(detail.cpu_fan_note.unwrap_or("Sensor fehlt").into()));
     let gpu_fan = hw
         .gpu_fan_rpm
         .map(|value| format!("{value} U/min"))
@@ -29,8 +32,11 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
             "CPU",
             load.cpu,
             [
-                ("Temperatur", celsius(hw.cpu_temperature)),
-                ("Takt", frequency(detail.cpu_mhz)),
+                (
+                    "Temperatur",
+                    celsius(hw.cpu_temperature).or_else(|| Some("Sensor fehlt".into())),
+                ),
+                ("Ø-Takt", frequency(detail.cpu_mhz)),
                 ("Lüfter", cpu_fan),
             ],
         ),
