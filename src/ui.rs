@@ -1,10 +1,12 @@
 mod native;
 mod picker;
+mod taskbar;
 
 use crate::fans::{FAN_CHANNELS, FanStatus};
 use crate::hid::{Controller, controllers};
 use crate::lighting::Color;
 use crate::profiles::{ChannelSettings, Profiles, Setting};
+use crate::system_info::{Monitor, READINGS_READY, Readings};
 use native::{Layout, Theme, WIDTH, get_text, set_text, wide};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io;
@@ -35,6 +37,7 @@ const SIDEBAR_WIDTH: i32 = 176;
 const FAN_TOP: i32 = 136;
 const EMPTY_HEIGHT: i32 = 96;
 const CARD_WIDTH: i32 = 876;
+const SYSTEM_PANEL: [i32; 4] = [24, 236, CARD_WIDTH, 124];
 
 struct Row {
     top: i32,
@@ -320,9 +323,17 @@ fn accessory_description(ids: &[u8]) -> String {
 struct Toolbar {
     layout: Layout,
     lighting_layout: Layout,
+    system_layout: Layout,
     sidebar: Layout,
     lighting: HWND,
     fans: HWND,
+    system: HWND,
+    meters: [HWND; 3],
+    memory: HWND,
+    mouse: HWND,
+    battery_details: HWND,
+    system_toggle: HWND,
+    battery_toggle: HWND,
     fan_empty: HWND,
     title: HWND,
     profile: HWND,
@@ -340,10 +351,36 @@ impl Toolbar {
     fn create(parent: HWND, theme: &Theme) -> io::Result<Self> {
         let mut layout = Layout::new(parent, false);
         let mut lighting_layout = Layout::new(parent, false);
+        let mut system_layout = Layout::new(parent, true);
         let mut sidebar = Layout::new(parent, true);
         let brand = sidebar.label("NZXT CTRL", [38, 42, 116, 22], theme.small)?;
         let lighting = sidebar.button("Beleuchtung", [36, 82, 124, 38], theme.normal, true)?;
         let fans = sidebar.button("Lüfter", [36, 128, 124, 38], theme.normal, false)?;
+        let system = sidebar.button("Systeminfo", [36, 174, 124, 38], theme.normal, false)?;
+        let mut meters = [null_mut(); 3];
+        for (index, label) in ["CPU", "GPU", "RAM"].into_iter().enumerate() {
+            let x = 44 + 296 * index as i32;
+            system_layout.label(label, [x, 118, 236, 20], theme.small)?;
+            meters[index] = system_layout.label("—", [x, 143, 236, 46], theme.title)?;
+        }
+        let memory = system_layout.label("", [636, 193, 240, 22], theme.small)?;
+        system_layout.label("NZXT Lift Elite Wireless", [44, 251, 345, 22], theme.normal)?;
+        let mouse = system_layout.label("—", [44, 277, 345, 22], theme.small)?;
+        let battery_details = system_layout.button(
+            "Akkuübersicht öffnen",
+            [44, 311, 180, 34],
+            theme.normal,
+            false,
+        )?;
+        system_layout.label("Taskleiste", [580, 248, 180, 20], theme.small)?;
+        system_layout.label("CPU, GPU und RAM", [580, 278, 185, 22], theme.normal)?;
+        system_layout.label("Mausakku", [580, 318, 185, 22], theme.normal)?;
+        let system_toggle =
+            system_layout.button("Aus", [780, 271, 100, 34], theme.normal, false)?;
+        let battery_toggle =
+            system_layout.button("Aus", [780, 311, 100, 34], theme.normal, false)?;
+        native::update_power(system_toggle, false);
+        native::update_power(battery_toggle, false);
         native::mark_accent(brand);
         let title = layout.label("Beleuchtung", [24, 20, 530, 48], theme.title)?;
         let fan_empty = layout.label(
@@ -389,9 +426,17 @@ impl Toolbar {
         Ok(Self {
             layout,
             lighting_layout,
+            system_layout,
             sidebar,
             lighting,
             fans,
+            system,
+            meters,
+            memory,
+            mouse,
+            battery_details,
+            system_toggle,
+            battery_toggle,
             fan_empty,
             title,
             profile,
@@ -441,10 +486,20 @@ struct FanPoll {
     stale: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Lighting,
+    Fans,
+    System,
+}
+
 struct Window {
     toolbar: OnceCell<Toolbar>,
     groups: RefCell<Vec<Group>>,
-    show_fans: Cell<bool>,
+    tab: Cell<Tab>,
+    monitor: RefCell<Option<Monitor>>,
+    readings: RefCell<Readings>,
+    widget: RefCell<Option<taskbar::Widget>>,
     fan_poll: RefCell<Option<FanPoll>>,
     next_fan_poll: Cell<Instant>,
     theme: Theme,
@@ -480,7 +535,10 @@ impl Window {
         Self {
             toolbar: OnceCell::new(),
             groups: RefCell::new(Vec::new()),
-            show_fans: Cell::new(false),
+            tab: Cell::new(Tab::Lighting),
+            monitor: RefCell::new(None),
+            readings: RefCell::new(Readings::default()),
+            widget: RefCell::new(None),
             fan_poll: RefCell::new(None),
             next_fan_poll: Cell::new(Instant::now()),
             theme: Theme::new(),
@@ -531,11 +589,11 @@ impl Window {
         }
         let ports = groups.iter().map(|group| group.rows.len()).sum::<usize>();
         drop(groups);
-        if self.show_fans.get() {
+        if self.tab.get() != Tab::Lighting {
             self.status("");
         }
         self.update_view(parent, self.scroll.get());
-        if self.show_fans.get() {
+        if self.tab.get() != Tab::Lighting {
             return Ok(());
         }
         match (count, &self.profile_error) {
@@ -554,23 +612,36 @@ impl Window {
     }
 
     fn update_view(&self, parent: HWND, scroll: i32) {
-        let fans = self.show_fans.get();
+        let tab = self.tab.get();
+        let fans = tab == Tab::Fans;
+        let lighting = tab == Tab::Lighting;
+        let system = tab == Tab::System;
         let groups = self.groups.borrow();
         for group in groups.iter() {
-            group.layout.show(!fans);
+            group.layout.show(lighting);
             group.fan_layout.show(fans);
         }
         let last_fan = groups.iter().rfind(|group| group.fan_height > 0);
         let poll_fans = fans && last_fan.is_some();
         if let Some(toolbar) = self.toolbar.get() {
-            set_text(toolbar.title, if fans { "Lüfter" } else { "Beleuchtung" });
-            native::set_primary(toolbar.lighting, !fans);
+            set_text(
+                toolbar.title,
+                match tab {
+                    Tab::Lighting => "Beleuchtung",
+                    Tab::Fans => "Lüfter",
+                    Tab::System => "Systeminfo",
+                },
+            );
+            native::set_primary(toolbar.lighting, lighting);
             native::set_primary(toolbar.fans, fans);
-            toolbar.lighting_layout.show(!fans);
-            if !fans {
+            native::set_primary(toolbar.system, system);
+            toolbar.lighting_layout.show(lighting);
+            toolbar.system_layout.show(system);
+            if lighting {
                 toolbar.show_devices(groups.len(), groups.iter().map(|g| g.rows.len()).sum());
             }
             unsafe {
+                ShowWindow(toolbar.scan, if system { SW_HIDE } else { SW_SHOWNA });
                 ShowWindow(
                     toolbar.fan_empty,
                     if fans && last_fan.is_none() {
@@ -581,7 +652,9 @@ impl Window {
                 );
             }
         }
-        let bottom = if fans {
+        let bottom = if system {
+            SYSTEM_PANEL[1] + SYSTEM_PANEL[3]
+        } else if fans {
             last_fan.map_or(FAN_TOP + EMPTY_HEIGHT, |g| g.fan_y + g.fan_height)
         } else {
             groups
@@ -601,6 +674,97 @@ impl Window {
         } else {
             unsafe { KillTimer(parent, FAN_TIMER_ID) };
         }
+        if let Err(error) = self.sync_monitor(parent) {
+            self.status(&error.to_string());
+        }
+    }
+
+    fn sync_monitor(&self, parent: HWND) -> io::Result<()> {
+        let enabled = self.tab.get() == Tab::System && self.widget.borrow().is_none();
+        if enabled && self.monitor.borrow().is_none() {
+            let monitor = Monitor::start(parent)?;
+            *self.monitor.borrow_mut() = Some(monitor);
+            *self.readings.borrow_mut() = Readings::default();
+        } else if !enabled {
+            self.monitor.borrow_mut().take();
+        }
+        self.update_system_info();
+        Ok(())
+    }
+
+    fn update_system_info(&self) {
+        if let Some(monitor) = self.monitor.borrow().as_ref()
+            && let Ok(reading) = monitor.readings.try_recv()
+        {
+            *self.readings.borrow_mut() = reading;
+        }
+        let reading = self.readings.borrow();
+        let [cpu, gpu, ram] = [reading.cpu, reading.gpu, reading.ram]
+            .map(|value| value.map_or_else(|| "—".into(), |value| format!("{value} %")));
+        if self.tab.get() == Tab::System
+            && let Some(toolbar) = self.toolbar.get()
+        {
+            let update = |handle, text: &str| {
+                if get_text(handle) != text {
+                    set_text(handle, text);
+                }
+            };
+            for (handle, value) in toolbar.meters.into_iter().zip([&cpu, &gpu, &ram]) {
+                update(handle, value);
+            }
+            let memory = reading.ram_bytes.map_or_else(String::new, |(used, total)| {
+                const GIB: f64 = 1_073_741_824.0;
+                format!("{:.1} / {:.1} GiB", used as f64 / GIB, total as f64 / GIB)
+            });
+            update(toolbar.memory, &memory);
+            let mouse = reading.mouse.map_or_else(
+                || "Akku nicht verfügbar".into(),
+                |battery| {
+                    let charging = if battery.charging { " · Lädt" } else { "" };
+                    format!("{} %{charging}", battery.percent)
+                },
+            );
+            update(toolbar.mouse, &mouse);
+        }
+    }
+
+    fn update_taskbar(&self, parent: HWND) {
+        let mut widget = self.widget.borrow_mut();
+        let Some(companion) = widget.as_mut() else {
+            return;
+        };
+        let (reading, exited, incompatible) = companion.take_update();
+        if incompatible {
+            companion.stop();
+            self.update_taskbar_toggles(companion.displays, false);
+            self.status("BatteryHub ist veraltet. Erstelle den Begleitprozess mit integration/build-batteryhub.ps1 neu.");
+        }
+        if exited {
+            let stopping = companion.stopping();
+            widget.take();
+            drop(widget);
+            self.update_taskbar_toggles(taskbar::Displays::default(), true);
+            if let Err(error) = self.sync_monitor(parent) {
+                self.status(&error.to_string());
+            } else if !stopping {
+                self.status("Die BatteryHub-Taskleistenanzeige wurde beendet.");
+            }
+        } else if let Some(reading) = reading {
+            *self.readings.borrow_mut() = reading;
+            self.update_system_info();
+        }
+    }
+
+    fn update_taskbar_toggles(&self, displays: taskbar::Displays, enabled: bool) {
+        if let Some(toolbar) = self.toolbar.get() {
+            for (toggle, active) in [
+                (toolbar.system_toggle, displays.system),
+                (toolbar.battery_toggle, displays.battery),
+            ] {
+                native::update_power(toggle, active);
+                unsafe { EnableWindow(toggle, enabled.into()) };
+            }
+        }
     }
 
     fn request_fan_poll(&self) {
@@ -611,7 +775,7 @@ impl Window {
     }
 
     fn poll_fans(&self) {
-        if !self.show_fans.get() {
+        if self.tab.get() != Tab::Fans {
             return;
         }
         let mut pending = self.fan_poll.borrow_mut();
@@ -907,15 +1071,52 @@ impl Window {
             return Ok(());
         }
         if notification == BN_CLICKED as usize {
+            if source == toolbar.battery_details {
+                let mut widget = self.widget.borrow_mut();
+                return match widget.as_mut() {
+                    Some(companion) => companion.open_battery_overview(),
+                    None => taskbar::open_battery_overview(),
+                };
+            }
             if source == toolbar.scan {
                 return self.refresh(parent);
             }
-            if source == toolbar.lighting || source == toolbar.fans {
-                let fans = source == toolbar.fans;
-                if self.show_fans.replace(fans) != fans {
+            if source == toolbar.lighting || source == toolbar.fans || source == toolbar.system {
+                let tab = if source == toolbar.system {
+                    Tab::System
+                } else if source == toolbar.fans {
+                    Tab::Fans
+                } else {
+                    Tab::Lighting
+                };
+                if self.tab.replace(tab) != tab {
                     self.status("");
                     self.update_view(parent, 0);
                 }
+                return Ok(());
+            }
+            if source == toolbar.system_toggle || source == toolbar.battery_toggle {
+                let displays;
+                {
+                    let mut widget = self.widget.borrow_mut();
+                    let mut desired = widget
+                        .as_ref()
+                        .map_or_else(taskbar::Displays::default, |companion| companion.displays);
+                    if source == toolbar.system_toggle {
+                        desired.system = !desired.system;
+                    } else {
+                        desired.battery = !desired.battery;
+                    }
+                    if let Some(companion) = widget.as_mut() {
+                        companion.set_displays(desired)?;
+                    } else {
+                        *widget = Some(taskbar::Widget::start(parent, desired)?);
+                    }
+                    displays = desired;
+                }
+                self.sync_monitor(parent)?;
+                self.update_taskbar_toggles(displays, displays.any());
+                self.status("");
                 return Ok(());
             }
             if source == toolbar.save {
@@ -1030,6 +1231,9 @@ impl Window {
             toolbar.sidebar.position(sidebar_left, 0);
             toolbar.layout.position(self.left.get(), self.scroll.get());
             toolbar
+                .system_layout
+                .position(self.left.get(), self.scroll.get());
+            toolbar
                 .lighting_layout
                 .position(self.left.get(), self.scroll.get());
         }
@@ -1057,8 +1261,17 @@ impl Window {
         let x = self.left.get();
         let scroll = self.scroll.get();
         self.theme.draw_background(dc, &paint.rcPaint);
-        native::draw_panel(dc, x - SIDEBAR_WIDTH + 24, 24, 148, 160);
-        if self.show_fans.get() {
+        native::draw_panel(dc, x - SIDEBAR_WIDTH + 24, 24, 148, 206);
+        if self.tab.get() == Tab::System {
+            for index in 0..3 {
+                native::draw_panel(dc, x + 24 + 296 * index, 98 - scroll, 284, 126);
+            }
+            let [left, top, width, height] = SYSTEM_PANEL;
+            native::draw_panel(dc, x + left, top - scroll, width, height);
+            unsafe { EndPaint(window, &paint) };
+            return;
+        }
+        if self.tab.get() == Tab::Fans {
             if let Ok(groups) = self.groups.try_borrow() {
                 let mut panels = groups
                     .iter()
@@ -1217,6 +1430,14 @@ unsafe extern "system" fn window_proc(
                     state.poll_fans();
                     return 0;
                 }
+                READINGS_READY => {
+                    state.update_system_info();
+                    return 0;
+                }
+                taskbar::COMPANION_UPDATE => {
+                    state.update_taskbar(window);
+                    return 0;
+                }
                 WM_TIMER => {
                     if let Err(error) = state.commit_brightness(window, wparam as HWND, true) {
                         state.status(&error.to_string());
@@ -1281,7 +1502,7 @@ unsafe extern "system" fn window_proc(
                 WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                     return state.theme.edit_colors(wparam as _);
                 }
-                WM_CLOSE if state.show_fans.get() => {
+                WM_CLOSE if state.tab.get() == Tab::Fans => {
                     let focused = GetFocus();
                     if !focused.is_null() {
                         if let Err(error) = state.command(window, focused, EN_KILLFOCUS as usize) {
@@ -1292,6 +1513,8 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_DESTROY => {
                     KillTimer(window, FAN_TIMER_ID);
+                    state.widget.borrow_mut().take();
+                    state.monitor.borrow_mut().take();
                     PostQuitMessage(0);
                     return 0;
                 }

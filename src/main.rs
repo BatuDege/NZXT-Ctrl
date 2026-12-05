@@ -9,6 +9,8 @@ mod lighting;
 #[cfg(windows)]
 mod profiles;
 #[cfg(windows)]
+mod system_info;
+#[cfg(windows)]
 mod ui;
 
 #[cfg(windows)]

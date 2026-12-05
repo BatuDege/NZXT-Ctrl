@@ -9,9 +9,9 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Device_Interface_ListW, CR_BUFFER_SMALL, CR_SUCCESS,
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-    HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidD_FreePreparsedData,
-    HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData, HidD_GetSerialNumberString,
-    HidP_GetCaps, HidP_GetValueCaps, HidP_Output,
+    HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidD_FlushQueue,
+    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
+    HidD_GetSerialNumberString, HidP_GetCaps, HidP_GetValueCaps, HidP_Output,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
@@ -59,7 +59,7 @@ impl Controller {
         let handle = self.open_fans(GENERIC_READ | GENERIC_WRITE)?;
         // Request periodic status without re-detecting fans, which resets their duty values.
         write_command(&handle, &[0x60, 2, 1, 0xe8, 1, 1, 0xe8, 1])?;
-        read_matching_report(&handle, Duration::from_millis(1500), parse_status)
+        read_matching_report::<REPORT_LEN, _>(&handle, Duration::from_millis(1500), parse_status)
     }
 
     fn open_fans(&self, access: u32) -> io::Result<OwnedHandle> {
@@ -97,7 +97,7 @@ impl Controller {
         write_command(&handle, &[0x20, 0x03])?;
         // The fan controller can interleave periodic fan reports with its RGB reply.
         let timeout = if self.fan_channels() > 0 { 1000 } else { 450 };
-        read_matching_report(&handle, Duration::from_millis(timeout), |report| {
+        read_matching_report::<REPORT_LEN, _>(&handle, Duration::from_millis(timeout), |report| {
             parse_accessories(report, self.channels)
         })
     }
@@ -115,25 +115,19 @@ fn write_command(handle: &OwnedHandle, command: &[u8]) -> io::Result<()> {
     write_report(handle, &report)
 }
 
-fn read_matching_report<T>(
+fn read_matching_report<const N: usize, T>(
     handle: &OwnedHandle,
     timeout: Duration,
     parse: impl Fn(&[u8]) -> Option<T>,
 ) -> io::Result<T> {
     let deadline = Instant::now() + timeout;
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        let mut report = [0; REPORT_LEN];
+        let mut report = [0; N];
         let count = transfer(
             handle,
             remaining.as_millis().max(1) as u32,
             |handle, operation| unsafe {
-                ReadFile(
-                    handle,
-                    report.as_mut_ptr(),
-                    REPORT_LEN as u32,
-                    null_mut(),
-                    operation,
-                )
+                ReadFile(handle, report.as_mut_ptr(), N as u32, null_mut(), operation)
             },
         )?;
         if let Some(value) = parse(&report[..count]) {
@@ -217,6 +211,83 @@ pub fn controllers() -> io::Result<Vec<Controller>> {
             .then(left.id.cmp(&right.id))
     });
     Ok(controllers)
+}
+
+#[derive(Clone, Copy)]
+pub struct MouseBattery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+pub fn lift_elite_battery() -> Option<MouseBattery> {
+    let interfaces = hid_interfaces().ok()?;
+    let mut collections = Vec::new();
+    for path in interfaces.split_inclusive(|&unit| unit == 0) {
+        if path.len() <= 1 {
+            break;
+        }
+        let Ok(handle) = open_path(path, 0) else {
+            continue;
+        };
+        let mut attributes = HIDD_ATTRIBUTES {
+            Size: size_of::<HIDD_ATTRIBUTES>() as u32,
+            ..Default::default()
+        };
+        if !unsafe { HidD_GetAttributes(handle.as_raw_handle(), &mut attributes) }
+            || attributes.VendorID != 0x1e71
+            || !matches!(attributes.ProductID, 0x2101 | 0x2129)
+        {
+            continue;
+        }
+        let mut data = Default::default();
+        if !unsafe { HidD_GetPreparsedData(handle.as_raw_handle(), &mut data) } {
+            continue;
+        }
+        let mut caps = HIDP_CAPS::default();
+        let status = unsafe { HidP_GetCaps(data, &mut caps) };
+        unsafe { HidD_FreePreparsedData(data) };
+        if status != HIDP_STATUS_SUCCESS
+            || (caps.UsagePage, caps.Usage) != (0xffca, 1)
+            || !matches!(caps.InputReportByteLength, 64 | 65)
+            || !matches!(caps.OutputReportByteLength, 64 | 65)
+        {
+            continue;
+        }
+
+        collections.push((attributes.ProductID, path, caps));
+    }
+    // Prefer the cable when the receiver is also connected.
+    collections.sort_by_key(|(pid, _, _)| std::cmp::Reverse(*pid));
+    collections.into_iter().find_map(|(_, path, caps)| {
+        let handle = open_path(path, GENERIC_READ | GENERIC_WRITE).ok()?;
+        unsafe { HidD_FlushQueue(handle.as_raw_handle()) };
+        // A 65-byte unnumbered collection prepends the Windows report ID 0.
+        let mut request = [0; 65];
+        let length = usize::from(caps.OutputReportByteLength);
+        let start = length - 64;
+        request[start..start + 5].copy_from_slice(&[0x4e, 0x02, 0x81, 0, 0xb0]);
+        write_report(&handle, &request[..length]).ok()?;
+        let timeout = Duration::from_millis(750);
+        if caps.InputReportByteLength == 64 {
+            read_matching_report::<64, _>(&handle, timeout, parse_mouse_battery).ok()
+        } else {
+            read_matching_report::<65, _>(&handle, timeout, |report| {
+                parse_mouse_battery(report.strip_prefix(&[0]).unwrap_or(report))
+            })
+            .ok()
+        }
+    })
+}
+
+fn parse_mouse_battery(report: &[u8]) -> Option<MouseBattery> {
+    if report.len() < 27 || !report.starts_with(&[0x4e, 0x02, 0x97]) {
+        return None;
+    }
+    let percent = u16::from_le_bytes([report[17], report[18]]);
+    (percent <= 100).then_some(MouseBattery {
+        percent: percent as u8,
+        charging: report[22] & 1 != 0,
+    })
 }
 
 fn hid_interfaces() -> io::Result<Vec<u16>> {
@@ -313,17 +384,17 @@ fn check_output_report(handle: &OwnedHandle, report_id: u8) -> io::Result<()> {
     }
 }
 
-fn write_report(handle: &OwnedHandle, report: &[u8; REPORT_LEN]) -> io::Result<()> {
+fn write_report(handle: &OwnedHandle, report: &[u8]) -> io::Result<()> {
     let written = transfer(handle, 500, |handle, operation| unsafe {
         WriteFile(
             handle,
             report.as_ptr(),
-            REPORT_LEN as u32,
+            report.len() as u32,
             null_mut(),
             operation,
         )
     })?;
-    if written != REPORT_LEN {
+    if written != report.len() {
         return Err(io::Error::new(
             io::ErrorKind::WriteZero,
             "USB-Bericht unvollständig gesendet.",
@@ -369,6 +440,13 @@ fn transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "benötigt eine eingeschaltete NZXT Lift Elite Wireless"]
+    fn reads_live_lift_elite_battery() {
+        let battery = lift_elite_battery().expect("Keine Akkuantwort der Lift Elite Wireless");
+        eprintln!("{} %, lädt: {}", battery.percent, battery.charging);
+    }
 
     #[test]
     #[ignore = "benötigt den RGB & Fan Controller V2 am USB-Bus"]
