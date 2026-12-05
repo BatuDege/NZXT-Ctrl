@@ -1,10 +1,8 @@
 mod hardware;
-mod pawnio;
 mod resources;
 
 use crate::hid::{MouseBattery, lift_elite_battery};
 use hardware::{Hardware, Nvidia};
-use pawnio::CpuSensors;
 use resources::Network;
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -72,8 +70,7 @@ impl Monitor {
             let mut network = Network::default();
             let mut hardware = Hardware::default();
             let mut hardware_sampled = None;
-            let mut cpu_sensors = CpuSensors::open();
-            let cpu_sensor_note = cpu_sensors.as_ref().err().copied();
+            let mut cpu_sensor_note = None;
             let nvidia = Nvidia::open();
             let mut volumes = Vec::new();
             let mut next_hardware = Instant::now();
@@ -89,10 +86,10 @@ impl Monitor {
                 let cpu = cpu_usage(&mut cpu);
                 if now >= next_hardware {
                     hardware = Hardware::default();
-                    if let Ok(sensor) = &mut cpu_sensors {
-                        hardware.cpu_temperature = sensor.temperature();
-                        hardware.cpu_watts = sensor.package_watts();
-                    }
+                    let cpu = crate::sensor_service::read_cpu();
+                    hardware.cpu_temperature = cpu.temperature;
+                    hardware.cpu_watts = cpu.watts;
+                    cpu_sensor_note = cpu.note;
                     if let Some(nvidia) = &nvidia {
                         nvidia.read(&mut hardware);
                     }

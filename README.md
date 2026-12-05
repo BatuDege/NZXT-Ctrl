@@ -43,7 +43,15 @@ Das Skript baut [BatteryHub v2.6](https://github.com/ferloom/Wireless-Device-Bat
 
 ### Hardware-Sensoren
 
-Auf unterstützten Intel-x64-Prozessoren liest NZXT Ctrl die CPU-Pakettemperatur und die RAPL-Paketenergie über den installierten [PawnIO-Treiber](https://pawnio.eu/) und das mitgelieferte, signierte IntelMSR-Modul. Die mittlere Paketleistung wird aus zwei Energiemessungen berechnet. Wenn **Admin nötig** angezeigt wird, starte NZXT Ctrl als Administrator. Eine CPU-Lüfterkurve verwendet dieselbe Pakettemperatur und greift bei fehlenden Sensordaten auf ihren manuellen Sollwert zurück.
+Auf unterstützten Intel-x64-Prozessoren liest der **NZXT Ctrl Sensor Service** die CPU-Pakettemperatur und die RAPL-Paketenergie über den installierten [PawnIO-Treiber](https://pawnio.eu/) und das mitgelieferte, signierte IntelMSR-Modul. Die mittlere Paketleistung wird aus zwei Energiemessungen berechnet. Der Dienst startet automatisch mit Windows. Die Desktop-App liest seine Messwerte mit normalen Benutzerrechten. Eine CPU-Lüfterkurve verwendet dieselbe Pakettemperatur und greift bei fehlenden Sensordaten auf ihren manuellen Sollwert zurück.
+
+Nach dem Release-Build und mit installiertem PawnIO richtest du den Dienst mit einer einmaligen Admin-Bestätigung ein.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integration\install-sensor-service.ps1
+```
+
+Für ein Update des Dienstes führst du das Setup erneut aus. Mit `-Uninstall` entfernst du den Sensor-Dienst. PawnIO bleibt für andere Programme installiert.
 
 Bei Nvidia-Grafikkarten liefert NVML die GPU-Temperatur, den Grafiktakt und die Leistungsaufnahme der Karte. Der CPU-**Ø-Takt** ist eine Schätzung aus dem Windows-Leistungszähler und dem CPU-Nenntakt. Ein Gedankenstrich zeigt einen fehlenden Messwert an.
 

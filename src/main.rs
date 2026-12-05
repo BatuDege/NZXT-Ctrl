@@ -9,12 +9,20 @@ mod lighting;
 #[cfg(windows)]
 mod profiles;
 #[cfg(windows)]
+mod sensor_service;
+#[cfg(windows)]
 mod system_info;
 #[cfg(windows)]
 mod ui;
 
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--sensor-service")
+    {
+        std::process::exit(sensor_service::dispatch());
+    }
     if let Err(error) = ui::run() {
         ui::show_startup_error(&error);
     }

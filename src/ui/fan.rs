@@ -175,7 +175,7 @@ impl FanRow {
             (None, _) => format!("Manuell · Sollwert {duty} %"),
             (Some(sensor), Some(temp)) => format!("{sensor} {temp:.1} °C · Sollwert {duty} %"),
             (Some("CPU"), None) => {
-                format!("CPU-Temperatur fehlt · {duty} % · PawnIO und Adminrechte prüfen")
+                format!("CPU-Temperatur fehlt · {duty} % · Sensor-Dienst prüfen")
             }
             (Some(sensor), None) => format!("{sensor}-Temperatur fehlt · Sollwert {duty} %"),
         };
