@@ -19,7 +19,7 @@ type GetDevice = unsafe extern "C" fn(u32, *mut *mut c_void) -> i32;
 type GetReading = unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> i32;
 type GetPower = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
 
-pub(super) struct Nvidia {
+pub(crate) struct Nvidia {
     library: HMODULE,
     shutdown: Option<ManagerCall>,
     device: *mut c_void,
@@ -67,13 +67,20 @@ impl Nvidia {
         Some(nv)
     }
 
+    fn read_metric(&self, metric: GetReading) -> Option<u32> {
+        let mut value = 0;
+        (unsafe { metric(self.device, 0, &mut value) } == 0).then_some(value)
+    }
+
+    pub fn temperature(&self) -> Option<f64> {
+        self.temperature
+            .and_then(|metric| self.read_metric(metric))
+            .map(f64::from)
+    }
+
     pub fn read(&self, values: &mut Hardware) {
-        let read = |f: GetReading| {
-            let mut value = 0;
-            (unsafe { f(self.device, 0, &mut value) } == 0).then_some(value)
-        };
-        values.gpu_temperature = self.temperature.and_then(read).map(f64::from);
-        values.gpu_mhz = self.clock.and_then(read);
+        values.gpu_temperature = self.temperature();
+        values.gpu_mhz = self.clock.and_then(|metric| self.read_metric(metric));
         if let Some(power) = self.power {
             let mut milliwatts = 0;
             if unsafe { power(self.device, &mut milliwatts) } == 0 {

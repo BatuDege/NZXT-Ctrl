@@ -24,10 +24,12 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, SetScrollInfo, SetWindowTheme};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use windows_sys::core::w;
+use windows_sys::core::{PCWSTR, w};
 
 // Matches the icon resource ID in assets/app-icon.rc.
-const APP_ICON_RESOURCE_ID: u16 = 101;
+pub(crate) const APP_ICON_RESOURCE_ID: u16 = 101;
+pub(crate) const MAIN_WINDOW_CLASS: PCWSTR = w!("NzxtCtrlWindow");
+pub(crate) const FAN_AGENT_PREFERENCE_CHANGED: u32 = WM_APP + 3;
 const BRIGHTNESS_DELAY_MS: u32 = 350;
 const FAN_TIMER_ID: usize = 1;
 const FAN_TIMER_TICK_MS: u32 = 150;
@@ -35,7 +37,8 @@ const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 86];
 const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 86];
 const DEVICES_TOP: i32 = 260;
 const SIDEBAR_WIDTH: i32 = 176;
-const FAN_TOP: i32 = 136;
+const FAN_AGENT_PANEL: [i32; 4] = [24, 98, 876, 50];
+const FAN_TOP: i32 = 164;
 const EMPTY_HEIGHT: i32 = 96;
 const CARD_WIDTH: i32 = 876;
 const SYSTEM_PANEL: [i32; 4] = [24, 236, CARD_WIDTH, 124];
@@ -292,6 +295,7 @@ struct Toolbar {
     layout: Layout,
     lighting_layout: Layout,
     system_layout: Layout,
+    fan_controls: Layout,
     sidebar: Layout,
     lighting: HWND,
     fans: HWND,
@@ -300,6 +304,8 @@ struct Toolbar {
     battery_details: HWND,
     system_toggle: HWND,
     battery_toggle: HWND,
+    fan_agent_toggle: HWND,
+    fan_agent_status: HWND,
     fan_empty: HWND,
     title: HWND,
     profile: HWND,
@@ -318,6 +324,7 @@ impl Toolbar {
         let mut layout = Layout::new(parent, false);
         let mut lighting_layout = Layout::new(parent, false);
         let mut system_layout = Layout::new(parent, true);
+        let mut fan_controls = Layout::new(parent, true);
         let mut sidebar = Layout::new(parent, true);
         let brand = sidebar.label("NZXT CTRL", [38, 42, 116, 22], theme.small)?;
         let lighting = sidebar.button("Beleuchtung", [36, 82, 124, 38], theme.normal, true)?;
@@ -342,6 +349,11 @@ impl Toolbar {
         native::update_power(battery_toggle, false);
         native::mark_accent(brand);
         let title = layout.label("Beleuchtung", [24, 20, 530, 48], theme.title)?;
+        fan_controls.label("Lüfter-Agent", [44, 113, 140, 22], theme.normal)?;
+        let fan_agent_status = fan_controls.label("", [184, 114, 570, 22], theme.small)?;
+        let fan_agent_toggle =
+            fan_controls.button("Aus", [780, 106, 100, 34], theme.normal, false)?;
+        native::update_power(fan_agent_toggle, false);
         let fan_empty = layout.label(
             "Kein unterstützter Lüftercontroller verfügbar.",
             [116, FAN_TOP + 30, 740, 32],
@@ -386,6 +398,7 @@ impl Toolbar {
             layout,
             lighting_layout,
             system_layout,
+            fan_controls,
             sidebar,
             lighting,
             fans,
@@ -394,6 +407,8 @@ impl Toolbar {
             battery_details,
             system_toggle,
             battery_toggle,
+            fan_agent_toggle,
+            fan_agent_status,
             fan_empty,
             title,
             profile,
@@ -589,6 +604,7 @@ impl Window {
             native::set_primary(toolbar.system, system);
             toolbar.lighting_layout.show(lighting);
             toolbar.system_layout.show(system);
+            toolbar.fan_controls.show(fans);
             if lighting {
                 toolbar.show_devices(groups.len(), groups.iter().map(|g| g.rows.len()).sum());
             }
@@ -623,13 +639,8 @@ impl Window {
     }
 
     fn sync_fans(&self, parent: HWND) {
-        let active = self
-            .groups
-            .borrow()
-            .iter()
-            .flat_map(|group| &group.fans)
-            .any(|fan| self.tab.get() == Tab::Fans || fan.settings.get().is_some());
-        if active {
+        if self.tab.get() == Tab::Fans {
+            self.update_fan_agent_controls();
             if unsafe { SetTimer(parent, FAN_TIMER_ID, FAN_TIMER_TICK_MS, None) } == 0 {
                 self.status("Automatische Lüftersteuerung konnte nicht gestartet werden.");
             } else {
@@ -641,10 +652,34 @@ impl Window {
         }
     }
 
+    fn update_fan_agent_controls(&self) {
+        let Some(toolbar) = self.toolbar.get() else {
+            return;
+        };
+        let enabled = self.profiles.borrow().fan_agent_enabled();
+        let running = crate::fan_agent::is_running();
+        let text = match (enabled, running) {
+            (true, true) => "Läuft im Hintergrund",
+            (true, false) => {
+                "Startet bei der Anmeldung oder beim Speichern einer Lüftereinstellung"
+            }
+            (false, true) => "Wird beendet …",
+            (false, false) => "Die zuletzt gesetzten Lüfterwerte bleiben aktiv.",
+        };
+        if get_text(toolbar.fan_agent_status) != text {
+            set_text(toolbar.fan_agent_status, text);
+        }
+        let caption = if enabled { "An" } else { "Aus" };
+        if get_text(toolbar.fan_agent_toggle) != caption {
+            native::update_power(toolbar.fan_agent_toggle, enabled);
+        }
+        unsafe { EnableWindow(toolbar.fan_agent_toggle, (enabled || !running).into()) };
+    }
+
     fn sync_monitor(&self, parent: HWND) -> io::Result<()> {
         let companion = self.widget.borrow().is_some();
         let mut monitor = self.monitor.borrow_mut();
-        if self.tab.get() != Tab::System && !self.has_curves() {
+        if self.tab.get() != Tab::System && (self.tab.get() != Tab::Fans || !self.has_curves()) {
             if monitor.take().is_some() {
                 self.details.borrow_mut().hardware_sampled = None;
             }
@@ -757,10 +792,7 @@ impl Window {
             .path
             .as_deref()
             .ok_or_else(|| io::Error::other("Profilablage ist nicht verfügbar."))?;
-        let mut profiles = Profiles::load(path)?;
-        update(&mut profiles);
-        profiles.save(path)?;
-        *self.profiles.borrow_mut() = profiles;
+        *self.profiles.borrow_mut() = Profiles::update(path, update)?;
         Ok(())
     }
 
@@ -962,6 +994,23 @@ impl Window {
             return Ok(());
         }
         if notification == BN_CLICKED as usize {
+            if source == toolbar.fan_agent_toggle {
+                let enabled = !self.profiles.borrow().fan_agent_enabled();
+                let path = self
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| io::Error::other("Profilablage ist nicht verfügbar."))?;
+                let (profiles, startup) = Profiles::configure_fan_agent(path, Some(enabled))?;
+                *self.profiles.borrow_mut() = profiles;
+                let result = if enabled {
+                    crate::fan_agent::ensure_running()
+                } else {
+                    crate::fan_agent::notify_settings_changed();
+                    Ok(())
+                };
+                self.update_fan_agent_controls();
+                return result.and(startup);
+            }
             if source == toolbar.battery_details {
                 let mut widget = self.widget.borrow_mut();
                 return match widget.as_mut() {
@@ -1051,6 +1100,9 @@ impl Window {
                         data.fans.insert(fan.key.clone(), settings);
                     })?;
                     fan.set_settings(settings);
+                    if self.profiles.borrow().fan_agent_enabled() {
+                        crate::fan_agent::ensure_running()?;
+                    }
                     self.status(&format!(
                         "Lüfter {:02} · Steuerung gespeichert.",
                         fan.channel
@@ -1119,6 +1171,9 @@ impl Window {
         self.left.set(sidebar_left + SIDEBAR_WIDTH);
         if let Some(toolbar) = self.toolbar.get() {
             toolbar.sidebar.position(sidebar_left, 0);
+            toolbar
+                .fan_controls
+                .position(self.left.get(), self.scroll.get());
             toolbar.layout.position(self.left.get(), self.scroll.get());
             toolbar
                 .system_layout
@@ -1167,6 +1222,8 @@ impl Window {
             return;
         }
         if self.tab.get() == Tab::Fans {
+            let [left, top, width, height] = FAN_AGENT_PANEL;
+            native::draw_panel(dc, x + left, top - scroll, width, height);
             if let Ok(groups) = self.groups.try_borrow() {
                 let mut panels = groups
                     .iter()
@@ -1229,7 +1286,7 @@ pub fn run() -> io::Result<()> {
         hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
         hIcon: unsafe { LoadIconW(instance, APP_ICON_RESOURCE_ID as *const u16) },
         hbrBackground: state.theme.background,
-        lpszClassName: w!("NzxtCtrlWindow"),
+        lpszClassName: MAIN_WINDOW_CLASS,
         ..Default::default()
     };
     if unsafe { RegisterClassExW(&class) } == 0 {
@@ -1314,6 +1371,27 @@ unsafe extern "system" fn window_proc(
                     if let Err(error) = state.refresh(window) {
                         state.status(&error.to_string());
                     }
+                    if let Some(path) = state.path.as_deref() {
+                        let startup = Profiles::configure_fan_agent(path, None).and_then(
+                            |(profiles, startup)| {
+                                state.profiles.borrow_mut().fan_agent_enabled =
+                                    profiles.fan_agent_enabled;
+                                startup
+                            },
+                        );
+                        if let Err(error) = startup {
+                            state.status(&error.to_string());
+                        }
+                    }
+                    if {
+                        let profiles = state.profiles.borrow();
+                        profiles.fan_agent_enabled() && !profiles.fans.is_empty()
+                    } && let Err(error) = crate::fan_agent::ensure_running()
+                    {
+                        state.status(&format!(
+                            "Lüfter-Agent konnte nicht gestartet werden. {error}"
+                        ));
+                    }
                     return 0;
                 }
                 WM_COMMAND if lparam != 0 => {
@@ -1323,6 +1401,7 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 WM_TIMER if wparam == FAN_TIMER_ID => {
+                    state.update_fan_agent_controls();
                     state.poll_fans();
                     return 0;
                 }
@@ -1332,6 +1411,21 @@ unsafe extern "system" fn window_proc(
                 }
                 taskbar::COMPANION_UPDATE => {
                     state.update_taskbar(window);
+                    return 0;
+                }
+                FAN_AGENT_PREFERENCE_CHANGED => {
+                    if let Some(path) = state.path.as_deref() {
+                        match Profiles::load(path) {
+                            Ok(profiles) => {
+                                state.profiles.borrow_mut().fan_agent_enabled =
+                                    profiles.fan_agent_enabled;
+                                if state.tab.get() == Tab::Fans {
+                                    state.update_fan_agent_controls();
+                                }
+                            }
+                            Err(error) => state.status(&error.to_string()),
+                        }
+                    }
                     return 0;
                 }
                 WM_TIMER => {

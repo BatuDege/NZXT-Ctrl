@@ -4,7 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::ptr::null;
+use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows_sys::core::w;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setting {
@@ -42,9 +47,14 @@ pub struct Profiles {
     pub saved: BTreeMap<String, ChannelSettings>,
     pub active: Option<String>,
     pub fans: BTreeMap<String, FanSettings>,
+    pub fan_agent_enabled: Option<bool>,
 }
 
 impl Profiles {
+    pub fn fan_agent_enabled(&self) -> bool {
+        self.fan_agent_enabled.unwrap_or(true)
+    }
+
     pub fn path() -> io::Result<PathBuf> {
         let local = std::env::var_os("LOCALAPPDATA")
             .ok_or_else(|| io::Error::other("LOCALAPPDATA ist nicht verfügbar."))?;
@@ -59,7 +69,30 @@ impl Profiles {
         }
     }
 
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    pub fn update(path: &Path, update: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        let _lock = ProfileWriteLock::acquire()?;
+        let mut profiles = Self::load(path)?;
+        update(&mut profiles);
+        profiles.save(path)?;
+        Ok(profiles)
+    }
+
+    pub fn configure_fan_agent(
+        path: &Path,
+        enabled: Option<bool>,
+    ) -> io::Result<(Self, io::Result<()>)> {
+        let _lock = ProfileWriteLock::acquire()?;
+        let mut profiles = Self::load(path)?;
+        if let Some(enabled) = enabled {
+            profiles.fan_agent_enabled = Some(enabled);
+            profiles.save(path)?;
+        }
+        // Keep the saved switch authoritative even if Windows rejects the startup entry.
+        let startup = crate::fan_agent::set_startup(profiles.fan_agent_enabled());
+        Ok((profiles, startup))
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
         let directory = path
             .parent()
             .ok_or_else(|| io::Error::other("Profilordner fehlt."))?;
@@ -80,6 +113,33 @@ impl Profiles {
         } else {
             self.names.insert(key.to_owned(), name.to_owned());
         }
+    }
+}
+
+// Both the desktop window and the tray agent update the same profile file.
+struct ProfileWriteLock(OwnedHandle);
+
+impl ProfileWriteLock {
+    fn acquire() -> io::Result<Self> {
+        let handle = unsafe { CreateMutexW(null(), 0, w!(r"Local\NZXTCtrlProfilesWrite")) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        match unsafe { WaitForSingleObject(handle.as_raw_handle(), 2000) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
+            WAIT_TIMEOUT => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Die Profile werden gerade gespeichert.",
+            )),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+impl Drop for ProfileWriteLock {
+    fn drop(&mut self) {
+        unsafe { ReleaseMutex(self.0.as_raw_handle()) };
     }
 }
 

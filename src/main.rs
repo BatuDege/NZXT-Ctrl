@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod fan_agent;
 #[cfg(any(windows, test))]
 mod fans;
 #[cfg(windows)]
@@ -17,6 +19,15 @@ mod ui;
 
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == fan_agent::AGENT_ARG)
+    {
+        if fan_agent::run().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--sensor-service")

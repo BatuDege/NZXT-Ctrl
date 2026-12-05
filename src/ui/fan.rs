@@ -14,7 +14,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
 
 const FAN_READ_INTERVAL: Duration = Duration::from_secs(3);
-const FAN_RESEND_INTERVAL: Duration = Duration::from_secs(15);
 const TEMPERATURE_MAX_AGE: Duration = Duration::from_secs(12);
 
 pub(super) struct FanRow {
@@ -28,8 +27,6 @@ pub(super) struct FanRow {
     points: [(HWND, HWND); 4],
     status: HWND,
     target: HWND,
-    last_write: Cell<Option<(u8, Instant)>>,
-    write_error: Cell<Option<&'static str>>,
 }
 
 impl FanRow {
@@ -41,7 +38,7 @@ impl FanRow {
         y: i32,
         profiles: &Profiles,
     ) -> io::Result<Self> {
-        let key = format!("fan/{}/{channel}", device.id);
+        let key = crate::fan_agent::channel_key(&device.id, channel);
         let settings = profiles
             .fans
             .get(&key)
@@ -111,8 +108,6 @@ impl FanRow {
             points,
             status,
             target,
-            last_write: Cell::new(None),
-            write_error: Cell::new(None),
         };
         row.update_mode();
         Ok(row)
@@ -162,7 +157,6 @@ impl FanRow {
 
     pub fn set_settings(&self, settings: FanSettings) {
         self.settings.set(Some(settings));
-        self.last_write.set(None);
     }
 
     fn show_target(&self, mode: FanMode, temperature: Option<f64>, duty: u8) {
@@ -171,7 +165,7 @@ impl FanRow {
             FanMode::Cpu => Some("CPU"),
             FanMode::Gpu => Some("GPU"),
         };
-        let mut text = match (sensor, temperature) {
+        let text = match (sensor, temperature) {
             (None, _) => format!("Manuell · Sollwert {duty} %"),
             (Some(sensor), Some(temp)) => format!("{sensor} {temp:.1} °C · Sollwert {duty} %"),
             (Some("CPU"), None) => {
@@ -179,25 +173,15 @@ impl FanRow {
             }
             (Some(sensor), None) => format!("{sensor}-Temperatur fehlt · Sollwert {duty} %"),
         };
-        if let Some(error) = self.write_error.get() {
-            text.push_str(" · ");
-            text.push_str(error);
-        }
         if get_text(self.target) != text {
             set_text(self.target, &text);
         }
     }
 }
 
-struct FanJob {
-    device: Controller,
-    writes: Vec<(u8, u8)>,
-}
-
 struct FanResult {
     id: String,
-    writes: Vec<(u8, u8, io::Result<()>)>,
-    status: Option<io::Result<[FanStatus; FAN_CHANNELS as usize]>>,
+    status: io::Result<[FanStatus; FAN_CHANNELS as usize]>,
 }
 
 pub(super) struct FanPoll {
@@ -239,7 +223,9 @@ impl Window {
         if now < self.next_fan_poll.get() {
             return;
         }
-        let show_status = self.tab.get() == Tab::Fans;
+        if self.tab.get() != Tab::Fans {
+            return;
+        }
         let details = self.details.borrow();
         let hardware = details
             .hardware_sampled
@@ -249,8 +235,8 @@ impl Window {
             .groups
             .borrow()
             .iter()
-            .filter_map(|group| {
-                let mut writes = Vec::new();
+            .filter(|group| !group.fans.is_empty())
+            .map(|group| {
                 for fan in &group.fans {
                     if let Some(settings) = fan.settings.get() {
                         let temperature = settings.temperature(
@@ -259,19 +245,9 @@ impl Window {
                         );
                         let duty = settings.duty(temperature);
                         fan.show_target(settings.mode, temperature, duty);
-                        if fan.last_write.get().is_none_or(|(last, sent)| {
-                            last != duty
-                                || (settings.mode != FanMode::Manual
-                                    && now.duration_since(sent) >= FAN_RESEND_INTERVAL)
-                        }) {
-                            writes.push((fan.channel, duty));
-                        }
                     }
                 }
-                ((!group.fans.is_empty() && show_status) || !writes.is_empty()).then(|| FanJob {
-                    device: group.device.clone(),
-                    writes,
-                })
+                group.device.clone()
             })
             .collect();
         self.next_fan_poll.set(now + FAN_READ_INTERVAL);
@@ -280,25 +256,13 @@ impl Window {
         }
         let (sender, receiver) = mpsc::channel();
         let worker = thread::Builder::new().spawn(move || {
-            let mut results: Vec<_> = jobs
+            let results = jobs
                 .iter()
-                .map(|job| FanResult {
-                    id: job.device.id.clone(),
-                    writes: job
-                        .writes
-                        .iter()
-                        .map(|&(channel, duty)| {
-                            (channel, duty, job.device.set_fan_duty(channel, duty))
-                        })
-                        .collect(),
-                    status: None,
+                .map(|device| FanResult {
+                    id: device.id.clone(),
+                    status: device.fan_status(),
                 })
                 .collect();
-            if show_status {
-                for (result, job) in results.iter_mut().zip(&jobs) {
-                    result.status = Some(job.device.fan_status());
-                }
-            }
             let _ = sender.send(results);
         });
         if worker.is_ok() {
@@ -317,32 +281,13 @@ impl Window {
             let Some(group) = groups.iter().find(|group| group.device.id == result.id) else {
                 continue;
             };
-            for (channel, duty, write) in result.writes {
-                let fan = &group.fans[usize::from(channel - 1)];
-                match write {
-                    Ok(()) => {
-                        fan.last_write.set(Some((duty, Instant::now())));
-                        fan.write_error.set(None);
-                    }
-                    Err(error) => {
-                        fan.last_write.set(None);
-                        fan.write_error
-                            .set(Some(if error.raw_os_error() == Some(32) {
-                                "USB belegt"
-                            } else {
-                                "Sollwert konnte nicht gesendet werden"
-                            }));
-                    }
-                }
-            }
-            if let Some(status) = result.status {
-                for (index, fan) in group.fans.iter().enumerate() {
-                    let text = status.as_ref().map_or_else(
-                        |_| "Nicht verfügbar".to_owned(),
-                        |status| format!("{} U/min · {} %", status[index].rpm, status[index].duty),
-                    );
-                    set_text(fan.status, &text);
-                }
+            for (index, fan) in group.fans.iter().enumerate() {
+                let text = match &result.status {
+                    Ok(status) => format!("{} U/min · {} %", status[index].rpm, status[index].duty),
+                    Err(error) if error.raw_os_error() == Some(32) => "USB belegt".into(),
+                    Err(_) => "Nicht verfügbar".into(),
+                };
+                set_text(fan.status, &text);
             }
         }
     }

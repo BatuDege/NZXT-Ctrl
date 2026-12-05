@@ -2,7 +2,8 @@ mod hardware;
 mod resources;
 
 use crate::hid::{MouseBattery, lift_elite_battery};
-use hardware::{Hardware, Nvidia};
+use hardware::Hardware;
+pub(crate) use hardware::Nvidia;
 use resources::Network;
 use std::collections::HashMap;
 use std::ffi::CStr;
