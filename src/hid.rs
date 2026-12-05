@@ -26,6 +26,7 @@ use windows_sys::Win32::System::IO::{
 use windows_sys::Win32::System::Threading::CreateEventW;
 use windows_sys::core::GUID;
 
+#[derive(Clone)]
 pub struct Controller {
     path: Vec<u16>,
     pub id: String,

@@ -97,6 +97,7 @@ mod tests {
             ..Setting::default()
         };
         profiles.remember_name("2020:controller/1", " Back ");
+        profiles.remember_name("fan/2020:controller/1", " Vorne ");
         profiles.saved.insert(
             "Abends".into(),
             BTreeMap::from([
@@ -107,6 +108,7 @@ mod tests {
         let decoded: Profiles =
             serde_json::from_slice(&serde_json::to_vec(&profiles).unwrap()).unwrap();
         assert_eq!(decoded.names["2020:controller/1"], "Back");
+        assert_eq!(decoded.names["fan/2020:controller/1"], "Vorne");
         assert_eq!(decoded.saved["Abends"]["2020:controller/1"], dimmed);
         assert_eq!(
             decoded.saved["Abends"]["2012:controller/1"].output(),
