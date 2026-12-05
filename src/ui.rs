@@ -25,6 +25,8 @@ const BRIGHTNESS_DELAY_MS: u32 = 350;
 const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 86];
 const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 86];
 const DEVICES_TOP: i32 = 260;
+const SIDEBAR_WIDTH: i32 = 176;
+const FAN_TOP: i32 = 136;
 const EMPTY_HEIGHT: i32 = 96;
 const CARD_WIDTH: i32 = 876;
 
@@ -84,9 +86,21 @@ impl Row {
     }
 }
 
+struct FanRow {
+    channel: u8,
+    duty: HWND,
+    apply: HWND,
+    status: HWND,
+}
+
 struct Group {
     device: Controller,
     rows: Vec<Row>,
+    fans: Vec<FanRow>,
+    read_fans: HWND,
+    fan_layout: Layout,
+    fan_y: i32,
+    fan_height: i32,
     layout: Layout,
     y: i32,
     height: i32,
@@ -100,10 +114,12 @@ impl Group {
         theme: &Theme,
         device: Controller,
         y: i32,
+        fan_y: i32,
         profiles: &Profiles,
         draft: &ChannelSettings,
     ) -> io::Result<Self> {
         let mut layout = Layout::new(parent, true);
+        let mut fan_layout = Layout::new(parent, true);
         let accessories = device.accessories().ok();
         let result = (|| {
             layout.label(device.name, [99, y + 13, 480, 28], theme.heading)?;
@@ -197,12 +213,56 @@ impl Group {
                     layout.label(title, [x, y + 84, width, 20], theme.small)?;
                 }
             }
-            Ok((rows, row_y - y + 6, color, off))
+            let height = row_y - y + 6;
+            let mut fan_height = 0;
+            let mut fans = Vec::new();
+            let mut read_fans = null_mut();
+            let fan_channels = device.fan_channels();
+            if fan_channels > 0 {
+                fan_layout.label(device.name, [99, fan_y + 19, 580, 30], theme.heading)?;
+                let mut row_y = fan_y + 20;
+                read_fans = fan_layout.button(
+                    "Status lesen",
+                    [740, row_y, 136, 34],
+                    theme.normal,
+                    false,
+                )?;
+                row_y = fan_y + 84;
+                fan_layout.label("Aktuell", [194, row_y, 220, 20], theme.small)?;
+                fan_layout.label("Sollwert", [627, row_y, 110, 20], theme.small)?;
+                row_y += 26;
+                for channel in 1..=fan_channels {
+                    fan_layout.label(
+                        &format!("Lüfter {channel:02}"),
+                        [48, row_y + 7, 136, 24],
+                        theme.normal,
+                    )?;
+                    let status = fan_layout.label("—", [194, row_y + 7, 400, 24], theme.normal)?;
+                    let duty = fan_layout.edit("", [627, row_y + 5, 56, 24], theme.normal, true)?;
+                    fan_layout.label("%", [691, row_y + 7, 25, 23], theme.small)?;
+                    let apply =
+                        fan_layout.button("Setzen", [767, row_y, 109, 34], theme.normal, false)?;
+                    fans.push(FanRow {
+                        channel,
+                        duty,
+                        apply,
+                        status,
+                    });
+                    row_y += 44;
+                }
+                fan_height = row_y - fan_y + 6;
+            }
+            Ok((rows, fans, read_fans, height, fan_height, color, off))
         })();
         match result {
-            Ok((rows, height, color, off)) => Ok(Self {
+            Ok((rows, fans, read_fans, height, fan_height, color, off)) => Ok(Self {
                 device,
                 rows,
+                fans,
+                read_fans,
+                fan_layout,
+                fan_y,
+                fan_height,
                 layout,
                 y,
                 height,
@@ -211,6 +271,7 @@ impl Group {
             }),
             Err(error) => {
                 layout.clear();
+                fan_layout.clear();
                 Err(error)
             }
         }
@@ -238,6 +299,12 @@ fn accessory_description(ids: &[u8]) -> String {
 
 struct Toolbar {
     layout: Layout,
+    lighting_layout: Layout,
+    sidebar: Layout,
+    lighting: HWND,
+    fans: HWND,
+    fan_empty: HWND,
+    title: HWND,
     profile: HWND,
     load: HWND,
     save: HWND,
@@ -252,23 +319,35 @@ struct Toolbar {
 impl Toolbar {
     fn create(parent: HWND, theme: &Theme) -> io::Result<Self> {
         let mut layout = Layout::new(parent, false);
-        let brand = layout.label("NZXT CTRL", [24, 17, 200, 21], theme.small)?;
+        let mut lighting_layout = Layout::new(parent, false);
+        let mut sidebar = Layout::new(parent, true);
+        let brand = sidebar.label("NZXT CTRL", [38, 42, 116, 22], theme.small)?;
+        let lighting = sidebar.button("Beleuchtung", [36, 82, 124, 38], theme.normal, true)?;
+        let fans = sidebar.button("Lüfter", [36, 128, 124, 38], theme.normal, false)?;
         native::mark_accent(brand);
-        layout.label("Beleuchtung", [24, 37, 530, 48], theme.title)?;
-        let scan = layout.button("Neu suchen", [768, 40, 132, 36], theme.normal, false)?;
-        let label = layout.label("Beleuchtungsprofil", [44, 109, 360, 20], theme.small)?;
-        let profile = layout.profile_box([44, 139, 255, 230], theme.normal)?;
-        let load = layout.button("Laden", [309, 134, 83, 34], theme.normal, false)?;
-        let save = layout.button("Speichern", [400, 134, 114, 34], theme.normal, false)?;
-        let channels = layout.label("Alle RGB-Kanäle", [568, 109, 304, 20], theme.small)?;
-        let color = layout.button("Farbe wählen", [568, 134, 182, 34], theme.normal, true)?;
-        let off = layout.button("Alles aus", [760, 134, 120, 34], theme.normal, false)?;
-        let empty_title = layout.label(
+        let title = layout.label("Beleuchtung", [24, 20, 530, 48], theme.title)?;
+        let fan_empty = layout.label(
+            "Kein unterstützter Lüftercontroller verfügbar.",
+            [116, FAN_TOP + 30, 740, 32],
+            theme.heading,
+        )?;
+        native::mark_panel(fan_empty);
+        let scan = layout.button("Neu suchen", [768, 25, 132, 36], theme.normal, false)?;
+        let label = lighting_layout.label("Beleuchtungsprofil", [44, 109, 360, 20], theme.small)?;
+        let profile = lighting_layout.profile_box([44, 139, 255, 230], theme.normal)?;
+        let load = lighting_layout.button("Laden", [309, 134, 83, 34], theme.normal, false)?;
+        let save = lighting_layout.button("Speichern", [400, 134, 114, 34], theme.normal, false)?;
+        let channels =
+            lighting_layout.label("Alle RGB-Kanäle", [568, 109, 304, 20], theme.small)?;
+        let color =
+            lighting_layout.button("Farbe wählen", [568, 134, 182, 34], theme.normal, true)?;
+        let off = lighting_layout.button("Alles aus", [760, 134, 120, 34], theme.normal, false)?;
+        let empty_title = lighting_layout.label(
             "Keine Controller verfügbar",
             [116, DEVICES_TOP + 23, 720, 27],
             theme.heading,
         )?;
-        let empty_hint = layout.label(
+        let empty_hint = lighting_layout.label(
             "Prüfe die USB-Verbindung und klicke auf „Neu suchen“.",
             [116, DEVICES_TOP + 52, 740, 23],
             theme.normal,
@@ -285,10 +364,16 @@ impl Toolbar {
         ] {
             native::mark_panel(control);
         }
-        layout.label("Controller", [24, 209, 146, 32], theme.heading)?;
-        let status = layout.label("", [174, 211, 726, 45], theme.small)?;
+        lighting_layout.label("Controller", [24, 209, 146, 32], theme.heading)?;
+        let status = layout.label("", [24, 71, 876, 23], theme.small)?;
         Ok(Self {
             layout,
+            lighting_layout,
+            sidebar,
+            lighting,
+            fans,
+            fan_empty,
+            title,
             profile,
             load,
             save,
@@ -332,6 +417,7 @@ impl Scope {
 struct Window {
     toolbar: OnceCell<Toolbar>,
     groups: RefCell<Vec<Group>>,
+    show_fans: Cell<bool>,
     theme: Theme,
     profiles: RefCell<Profiles>,
     path: Option<PathBuf>,
@@ -365,6 +451,7 @@ impl Window {
         Self {
             toolbar: OnceCell::new(),
             groups: RefCell::new(Vec::new()),
+            show_fans: Cell::new(false),
             theme: Theme::new(),
             profiles: RefCell::new(profiles),
             path,
@@ -396,27 +483,28 @@ impl Window {
                 row.cancel_brightness(parent);
             }
             group.layout.clear();
+            group.fan_layout.clear();
         }
         groups.clear();
         let count = devices.len();
         let mut y = DEVICES_TOP;
+        let mut fan_y = FAN_TOP;
         let profiles = self.profiles.borrow();
         for device in devices {
-            let group = Group::create(parent, &self.theme, device, y, &profiles, &draft)?;
+            let group = Group::create(parent, &self.theme, device, y, fan_y, &profiles, &draft)?;
             y += group.height + 16;
+            if group.fan_height > 0 {
+                fan_y += group.fan_height + 16;
+            }
             groups.push(group);
         }
         let ports = groups.iter().map(|group| group.rows.len()).sum::<usize>();
         drop(groups);
-        if let Some(toolbar) = self.toolbar.get() {
-            toolbar.show_devices(count, ports);
+        self.update_view(parent, self.scroll.get());
+        if self.show_fans.get() {
+            self.status("");
+            return Ok(());
         }
-        self.height.set(if count == 0 {
-            y + EMPTY_HEIGHT + 24
-        } else {
-            y + 8
-        });
-        self.position(parent, self.scroll.get());
         match (count, &self.profile_error) {
             (_, Some(error)) => self.status(error),
             (0, _) => self.status(""),
@@ -430,6 +518,45 @@ impl Window {
             }
         }
         Ok(())
+    }
+
+    fn update_view(&self, parent: HWND, scroll: i32) {
+        let fans = self.show_fans.get();
+        let groups = self.groups.borrow();
+        for group in groups.iter() {
+            group.layout.show(!fans);
+            group.fan_layout.show(fans);
+        }
+        let last_fan = groups.iter().rfind(|group| group.fan_height > 0);
+        if let Some(toolbar) = self.toolbar.get() {
+            set_text(toolbar.title, if fans { "Lüfter" } else { "Beleuchtung" });
+            native::set_primary(toolbar.lighting, !fans);
+            native::set_primary(toolbar.fans, fans);
+            toolbar.lighting_layout.show(!fans);
+            if !fans {
+                toolbar.show_devices(groups.len(), groups.iter().map(|g| g.rows.len()).sum());
+            }
+            unsafe {
+                ShowWindow(
+                    toolbar.fan_empty,
+                    if fans && last_fan.is_none() {
+                        SW_SHOWNA
+                    } else {
+                        SW_HIDE
+                    },
+                );
+            }
+        }
+        let bottom = if fans {
+            last_fan.map_or(FAN_TOP + EMPTY_HEIGHT, |g| g.fan_y + g.fan_height)
+        } else {
+            groups
+                .last()
+                .map_or(DEVICES_TOP + EMPTY_HEIGHT, |g| g.y + g.height)
+        };
+        self.height.set(bottom + 24);
+        drop(groups);
+        self.position(parent, scroll);
     }
 
     fn update_profile_list(&self, toolbar: &Toolbar, text: &str) {
@@ -660,6 +787,14 @@ impl Window {
             if source == toolbar.scan {
                 return self.refresh(parent);
             }
+            if source == toolbar.lighting || source == toolbar.fans {
+                let fans = source == toolbar.fans;
+                if self.show_fans.replace(fans) != fans {
+                    self.status("");
+                    self.update_view(parent, 0);
+                }
+                return Ok(());
+            }
             if source == toolbar.save {
                 return self.save_profile(parent, toolbar);
             }
@@ -683,6 +818,41 @@ impl Window {
                 }
                 if source == group.color {
                     return self.pick_color(parent, Scope::Group(index));
+                }
+                if source == group.read_fans {
+                    for fan in &group.fans {
+                        set_text(fan.status, "—");
+                    }
+                    let status = group.device.fan_status()?;
+                    for (fan, status) in group.fans.iter().zip(status) {
+                        set_text(
+                            fan.status,
+                            &format!("{} U/min · {} %", status.rpm, status.duty),
+                        );
+                    }
+                    self.status("Lüfterstatus aktualisiert.");
+                    return Ok(());
+                }
+                if let Some(fan) = group.fans.iter().find(|fan| source == fan.apply) {
+                    let channel = fan.channel;
+                    let duty = get_text(fan.duty)
+                        .trim()
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|value| *value <= 100)
+                        .ok_or_else(|| {
+                            io::Error::other(format!(
+                                "Lüfter {channel:02} – Sollwert muss zwischen 0 und 100 % liegen."
+                            ))
+                        })?;
+                    group.device.set_fan_duty(channel, duty).map_err(|error| {
+                        io::Error::other(format!("Lüfter {channel:02} – {error}"))
+                    })?;
+                    set_text(fan.status, "—");
+                    self.status(&format!(
+                        "Lüfter {channel:02} · Sollwert {duty} % gesendet."
+                    ));
+                    return Ok(());
                 }
             }
             for row in &group.rows {
@@ -739,13 +909,21 @@ impl Window {
         unsafe { SetScrollInfo(window, SB_VERT, &info, 1) };
         // Showing or hiding the scrollbar changes the available client width.
         unsafe { GetClientRect(window, &mut bounds) };
-        self.left.set(((bounds.right - WIDTH - 24) / 2).max(0));
+        let sidebar_left = ((bounds.right - SIDEBAR_WIDTH - WIDTH - 24) / 2).max(0);
+        self.left.set(sidebar_left + SIDEBAR_WIDTH);
         if let Some(toolbar) = self.toolbar.get() {
+            toolbar.sidebar.position(sidebar_left, 0);
             toolbar.layout.position(self.left.get(), self.scroll.get());
+            toolbar
+                .lighting_layout
+                .position(self.left.get(), self.scroll.get());
         }
         if let Ok(groups) = self.groups.try_borrow() {
             for group in groups.iter() {
                 group.layout.position(self.left.get(), self.scroll.get());
+                group
+                    .fan_layout
+                    .position(self.left.get(), self.scroll.get());
             }
         }
         unsafe {
@@ -764,6 +942,27 @@ impl Window {
         let x = self.left.get();
         let scroll = self.scroll.get();
         self.theme.draw_background(dc, &paint.rcPaint);
+        native::draw_panel(dc, x - SIDEBAR_WIDTH + 24, 24, 148, 160);
+        if self.show_fans.get() {
+            if let Ok(groups) = self.groups.try_borrow() {
+                let mut panels = groups
+                    .iter()
+                    .filter(|group| group.fan_height > 0)
+                    .peekable();
+                if panels.peek().is_none() {
+                    native::draw_panel(dc, x + 24, FAN_TOP - scroll, CARD_WIDTH, EMPTY_HEIGHT);
+                    native::draw_controller_icon(dc, x + 48, FAN_TOP + 24 - scroll, 48);
+                }
+                for panel in panels {
+                    let top = panel.fan_y - scroll;
+                    native::draw_panel(dc, x + 24, top, CARD_WIDTH, panel.fan_height);
+                    native::draw_controller_icon(dc, x + 48, top + 18, 38);
+                    native::draw_divider(dc, x + 48, top + 66, CARD_WIDTH - 48);
+                }
+            }
+            unsafe { EndPaint(window, &paint) };
+            return;
+        }
         for [left, top, width, height] in [PROFILE_PANEL, GLOBAL_PANEL] {
             native::draw_panel(dc, x + left, top - scroll, width, height);
         }
@@ -820,7 +1019,7 @@ pub fn run() -> io::Result<()> {
             WS_OVERLAPPEDWINDOW | WS_VSCROLL | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            980,
+            980 + SIDEBAR_WIDTH,
             856,
             null_mut(),
             null_mut(),
@@ -880,7 +1079,7 @@ unsafe extern "system" fn window_proc(
                         return -1;
                     };
                     let toolbar = state.toolbar.get_or_init(|| toolbar);
-                    toolbar.show_devices(0, 0);
+                    state.update_view(window, 0);
                     let active = state
                         .profiles
                         .borrow()
@@ -908,7 +1107,7 @@ unsafe extern "system" fn window_proc(
                 WM_GETMINMAXINFO => {
                     let sizes = &mut *(lparam as *mut MINMAXINFO);
                     let mut frame = RECT {
-                        right: WIDTH + 24 + GetSystemMetrics(SM_CXVSCROLL),
+                        right: SIDEBAR_WIDTH + WIDTH + 24 + GetSystemMetrics(SM_CXVSCROLL),
                         ..Default::default()
                     };
                     AdjustWindowRectEx(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0);

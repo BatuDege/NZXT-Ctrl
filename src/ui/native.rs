@@ -258,6 +258,13 @@ impl Layout {
         }
     }
 
+    pub fn show(&self, visible: bool) {
+        let command = if visible { SW_SHOWNA } else { SW_HIDE };
+        for &(control, _) in &self.controls {
+            unsafe { ShowWindow(control, command) };
+        }
+    }
+
     pub fn clear(&mut self) {
         for (window, _) in self.controls.drain(..) {
             unsafe { DestroyWindow(window) };
@@ -363,6 +370,18 @@ pub fn mark_panel(control: HWND) {
 
 pub fn mark_accent(control: HWND) {
     add_tag(control, ACCENT_LABEL);
+}
+
+pub fn set_primary(control: HWND, primary: bool) {
+    unsafe {
+        let tag = GetWindowLongPtrW(control, GWLP_USERDATA);
+        let tag = if primary {
+            tag | PRIMARY
+        } else {
+            tag & !PRIMARY
+        };
+        SetWindowLongPtrW(control, GWLP_USERDATA, tag);
+    }
 }
 
 fn add_tag(control: HWND, tag: isize) {
