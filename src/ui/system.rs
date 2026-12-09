@@ -1,6 +1,6 @@
 use super::native::{self, Theme, wide};
 use crate::system_info::{Details, Readings};
-use std::io;
+use std::io::{self, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -13,14 +13,27 @@ pub const CARDS_TOP: i32 = 98;
 const IO_TOP: i32 = 372;
 const IO_ROW: i32 = 54;
 
-pub fn install_pawnio() -> io::Result<Child> {
+pub fn sensor_setup_label(details: &Details) -> Option<&'static str> {
+    if details.pawnio_missing {
+        Some("PawnIO installieren")
+    } else if details.cpu_sensor_note == Some("Dienst fehlt")
+        && crate::sensor_service::supports_cpu_temperature()
+    {
+        Some("Sensor-Dienst einrichten")
+    } else {
+        None
+    }
+}
+
+pub fn install_cpu_sensors() -> io::Result<Child> {
     let system_root = std::env::var_os("SystemRoot")
         .ok_or_else(|| io::Error::other("Windows-Verzeichnis nicht gefunden."))?;
     let powershell =
         PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     // Keep the release URL and the SHA-256 from the official release assets in sync.
-    let script = r#"
+    let pawnio = r#"
         $ErrorActionPreference = 'Stop'
+        if (Get-Service -Name PawnIO -ErrorAction SilentlyContinue) { return }
         $folder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $folder | Out-Null
         try {
@@ -38,13 +51,41 @@ pub fn install_pawnio() -> io::Result<Child> {
             [IO.Directory]::Delete($folder)
         }
     "#;
-    Command::new(powershell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+    let source = std::env::current_exe()?;
+    let source = source
+        .to_str()
+        .ok_or_else(|| io::Error::other("Der Programmpfad enthält ungültige Zeichen."))?
+        .replace('\'', "''");
+    let service = include_str!("../../integration/install-sensor-service.ps1");
+    let service = format!("try {{ & {{\n{service}\n}} -SourceExe '{source}' }} catch {{ exit 1 }}");
+    let service = service.replace('\'', "''");
+    let script = format!(
+        r#"
+        $ErrorActionPreference = 'Stop'
+        & {{ {pawnio} }}
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('{service}'))
+        $setup = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+        exit $setup.ExitCode
+        "#,
+    );
+    let mut child = Command::new(powershell)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "try { $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8); & ([scriptblock]::Create($reader.ReadToEnd())) } catch { exit 1 }",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(script.as_bytes())?;
+    Ok(child)
 }
 
 pub fn bottom(details: &Details) -> i32 {

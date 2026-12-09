@@ -32,10 +32,11 @@ pub struct CpuReading {
     pub note: Option<&'static str>,
 }
 
+pub fn supports_cpu_temperature() -> bool {
+    pawnio::intel_package_thermal() == Some(true)
+}
+
 pub fn pawnio_missing() -> bool {
-    if pawnio::intel_package_thermal() != Some(true) {
-        return false;
-    }
     unsafe {
         let manager = OpenSCManagerW(null_mut(), null_mut(), SC_MANAGER_CONNECT);
         if manager.is_null() {

@@ -307,7 +307,7 @@ struct Toolbar {
     mouse_status: HWND,
     mouse_values: [HWND; 4],
     battery_details: HWND,
-    pawnio_install: HWND,
+    sensor_install: HWND,
     system_toggle: HWND,
     battery_toggle: HWND,
     fan_agent_toggle: HWND,
@@ -377,9 +377,9 @@ impl Toolbar {
         }
         let system_toggle =
             system_layout.button("Aus", [780, 283, 100, 34], theme.normal, false)?;
-        let pawnio_install = system_layout.button(
+        let sensor_install = system_layout.button(
             "PawnIO installieren",
-            [150, 103, 142, 25],
+            [128, 103, 164, 25],
             theme.small,
             false,
         )?;
@@ -448,7 +448,7 @@ impl Toolbar {
             mouse_status,
             mouse_values,
             battery_details,
-            pawnio_install,
+            sensor_install,
             system_toggle,
             battery_toggle,
             fan_agent_toggle,
@@ -511,7 +511,7 @@ struct Window {
     readings: RefCell<Readings>,
     details: RefCell<Details>,
     system_icon: RefCell<Option<SystemIcon>>,
-    pawnio_setup: RefCell<Option<Child>>,
+    sensor_setup: RefCell<Option<Child>>,
     battery_monitor: RefCell<Option<battery_tray::BatteryMonitor>>,
     battery: RefCell<Option<battery_tray::Battery>>,
     fan_poll: RefCell<Option<FanPoll>>,
@@ -554,7 +554,7 @@ impl Window {
             readings: RefCell::new(Readings::default()),
             details: RefCell::new(Details::default()),
             system_icon: RefCell::new(None),
-            pawnio_setup: RefCell::new(None),
+            sensor_setup: RefCell::new(None),
             battery_monitor: RefCell::new(None),
             battery: RefCell::new(None),
             fan_poll: RefCell::new(None),
@@ -658,7 +658,7 @@ impl Window {
             native::set_primary(toolbar.mouse, mouse);
             toolbar.lighting_layout.show(lighting);
             toolbar.system_layout.show(system);
-            unsafe { ShowWindow(toolbar.pawnio_install, SW_HIDE) };
+            unsafe { ShowWindow(toolbar.sensor_install, SW_HIDE) };
             toolbar.mouse_layout.show(mouse);
             toolbar.fan_controls.show(fans);
             if lighting {
@@ -765,7 +765,7 @@ impl Window {
             *self.details.borrow_mut() = sample.details;
         }
         if self.tab.get() == Tab::System {
-            self.update_pawnio_install(parent);
+            self.update_sensor_install(parent);
             let height = system::bottom(&self.details.borrow()) + 24;
             if self.height.replace(height) != height {
                 self.position(parent, self.scroll.get());
@@ -781,11 +781,11 @@ impl Window {
         }
     }
 
-    fn update_pawnio_install(&self, parent: HWND) {
+    fn update_sensor_install(&self, parent: HWND) {
         let Some(toolbar) = self.toolbar.get() else {
             return;
         };
-        let mut setup = self.pawnio_setup.borrow_mut();
+        let mut setup = self.sensor_setup.borrow_mut();
         let result = match setup.as_mut().map(Child::try_wait) {
             Some(Ok(Some(status))) => Some(status.success()),
             Some(Err(_)) => Some(false),
@@ -793,41 +793,41 @@ impl Window {
         };
         if result.is_some() {
             setup.take();
-            set_text(toolbar.pawnio_install, "PawnIO installieren");
         }
         if result == Some(true) {
-            self.details.borrow_mut().pawnio_missing = false;
+            let mut details = self.details.borrow_mut();
+            details.pawnio_missing = false;
+            details.cpu_sensor_note = None;
         }
         let installing = setup.is_some();
         drop(setup);
+        let label = system::sensor_setup_label(&self.details.borrow());
+        if !installing
+            && let Some(label) = label
+            && get_text(toolbar.sensor_install) != label
+        {
+            set_text(toolbar.sensor_install, label);
+        }
         unsafe {
-            EnableWindow(toolbar.pawnio_install, (!installing).into());
+            EnableWindow(toolbar.sensor_install, (!installing).into());
             ShowWindow(
-                toolbar.pawnio_install,
-                if self.details.borrow().pawnio_missing || installing {
+                toolbar.sensor_install,
+                if label.is_some() || installing {
                     SW_SHOWNA
                 } else {
                     SW_HIDE
                 },
             );
         }
-        if let Some(success) = result {
-            let message = if success {
-                "PawnIO ist installiert. Falls bei der CPU-Temperatur „Dienst fehlt“ steht, richte den NZXT Ctrl Sensor Service mit integration\\install-sensor-service.ps1 ein."
-            } else {
-                "Die PawnIO-Installation wurde abgebrochen oder ist fehlgeschlagen."
-            };
+        if result == Some(false) {
+            let message =
+                "Die Einrichtung der CPU-Sensoren wurde abgebrochen oder ist fehlgeschlagen.";
             unsafe {
                 MessageBoxW(
                     parent,
                     wide(message).as_ptr(),
-                    w!("PawnIO"),
-                    MB_OK
-                        | if success {
-                            MB_ICONINFORMATION
-                        } else {
-                            MB_ICONWARNING
-                        },
+                    w!("CPU-Sensoren"),
+                    MB_OK | MB_ICONWARNING,
                 );
             }
         }
@@ -1123,22 +1123,25 @@ impl Window {
             return Ok(());
         }
         if notification == BN_CLICKED as usize {
-            if source == toolbar.pawnio_install {
-                if self.pawnio_setup.borrow().is_none() && self.details.borrow().pawnio_missing {
-                    match system::install_pawnio() {
+            if source == toolbar.sensor_install {
+                if self.sensor_setup.borrow().is_none()
+                    && system::sensor_setup_label(&self.details.borrow()).is_some()
+                {
+                    match system::install_cpu_sensors() {
                         Ok(setup) => {
-                            *self.pawnio_setup.borrow_mut() = Some(setup);
-                            set_text(toolbar.pawnio_install, "Installation läuft …");
-                            unsafe { EnableWindow(toolbar.pawnio_install, 0) };
+                            *self.sensor_setup.borrow_mut() = Some(setup);
+                            set_text(toolbar.sensor_install, "Installation läuft …");
+                            unsafe { EnableWindow(toolbar.sensor_install, 0) };
                         }
                         Err(error) => {
-                            let message =
-                                format!("PawnIO-Setup konnte nicht gestartet werden. {error}");
+                            let message = format!(
+                                "Das CPU-Sensor-Setup konnte nicht gestartet werden. {error}"
+                            );
                             unsafe {
                                 MessageBoxW(
                                     parent,
                                     wide(&message).as_ptr(),
-                                    w!("PawnIO"),
+                                    w!("CPU-Sensoren"),
                                     MB_OK | MB_ICONWARNING,
                                 )
                             };

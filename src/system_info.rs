@@ -79,8 +79,9 @@ impl Monitor {
                     hardware.cpu_temperature = cpu.temperature;
                     hardware.cpu_watts = cpu.watts;
                     cpu_sensor_note = cpu.note;
-                    pawnio_missing =
-                        cpu.temperature.is_none() && crate::sensor_service::pawnio_missing();
+                    pawnio_missing = cpu.temperature.is_none()
+                        && crate::sensor_service::supports_cpu_temperature()
+                        && crate::sensor_service::pawnio_missing();
                     if let Some(nvidia) = &nvidia {
                         nvidia.read(&mut hardware);
                     }

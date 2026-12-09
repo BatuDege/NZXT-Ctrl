@@ -1,8 +1,10 @@
-param([switch]$Uninstall)
+param([switch]$Uninstall, [string]$SourceExe)
 
 $ErrorActionPreference = 'Stop'
 $name = 'NZXTCtrlSensors'
-$source = Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release\NZXT-Ctrl.exe'
+$source = if ($SourceExe) { $SourceExe } else {
+    Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release\NZXT-Ctrl.exe'
+}
 if (-not $Uninstall -and -not (Test-Path -LiteralPath $source -PathType Leaf)) {
     throw 'Build NZXT Ctrl first with cargo build --release --locked.'
 }
@@ -10,6 +12,7 @@ if (-not $Uninstall -and -not (Test-Path -LiteralPath $source -PathType Leaf)) {
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    if ($SourceExe) { throw 'Installing a supplied executable requires elevation.' }
     $argsText = '-NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"'
     if ($Uninstall) { $argsText += ' -Uninstall' }
     $child = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $argsText -Verb RunAs -WindowStyle Hidden -Wait -PassThru
@@ -69,16 +72,20 @@ Set-Acl -LiteralPath $directory -AclObject $acl
 
 $staged = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp')
 try {
-    [IO.File]::Copy($source, $staged)
-    $fileAcl = Get-Acl -LiteralPath $staged
-    $fileAcl.SetOwner($admins)
-    Set-Acl -LiteralPath $staged -AclObject $fileAcl
+    if (-not [string]::Equals($source, $exe, [StringComparison]::OrdinalIgnoreCase)) {
+        [IO.File]::Copy($source, $staged)
+        $fileAcl = Get-Acl -LiteralPath $staged
+        $fileAcl.SetOwner($admins)
+        Set-Acl -LiteralPath $staged -AclObject $fileAcl
+    }
     if ($service) {
         Stop-Service -InputObject $service
         $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(15))
     }
-    if ([IO.File]::Exists($exe)) { [IO.File]::Delete($exe) }
-    [IO.File]::Move($staged, $exe)
+    if ([IO.File]::Exists($staged)) {
+        if ([IO.File]::Exists($exe)) { [IO.File]::Delete($exe) }
+        [IO.File]::Move($staged, $exe)
+    }
     if (-not $service) {
         New-Service -Name $name -DisplayName 'NZXT Ctrl Sensor Service' -BinaryPathName $command -StartupType Automatic -DependsOn 'PawnIO' | Out-Null
     } else {
