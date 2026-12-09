@@ -19,6 +19,10 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+};
+
 const STARTUP_TOOLTIP: &str = "NZXT Lift Elite · Gerätesuche";
 
 struct BatteryApp {
@@ -44,6 +48,7 @@ struct BatteryApp {
     quit_item: MenuItem,
     visible: bool,
     hide_after_first_frame: bool,
+    first_open: bool,
     painted: bool,
     quitting: bool,
     settings: Settings,
@@ -54,6 +59,11 @@ struct BatteryApp {
 
 impl BatteryApp {
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool) {
+        if visible && std::mem::take(&mut self.first_open) {
+            let position = egui::ViewportCommand::center_on_screen(ctx)
+                .unwrap_or(egui::ViewportCommand::OuterPosition(egui::pos2(32.0, 32.0)));
+            ctx.send_viewport_cmd(position);
+        }
         self.visible = visible;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
         if visible {
@@ -331,11 +341,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&quit_item)?;
 
+    // eframe forces the root window visible after the first paint. Keep it
+    // outside the virtual desktop until an explicit request opens it.
+    let desktop_right =
+        unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([420.0, 460.0])
             .with_min_inner_size([320.0, 260.0])
             .with_always_on_top()
+            .with_position([desktop_right as f32 + 100.0, 32.0])
+            .with_active(false)
+            .with_taskbar(false)
             .with_visible(false),
         ..Default::default()
     };
@@ -415,6 +432,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 quit_item,
                 visible: false,
                 hide_after_first_frame: true,
+                first_open: true,
                 painted: false,
                 quitting: false,
                 settings,
