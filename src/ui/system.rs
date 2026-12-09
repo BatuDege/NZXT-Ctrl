@@ -310,7 +310,14 @@ fn bar(dc: HDC, x: i32, y: i32, width: i32, color: u32) {
     }
 }
 
-fn text(dc: HDC, font: HFONT, color: u32, [x, y, w, h]: [i32; 4], alignment: u32, value: &str) {
+pub(super) fn text(
+    dc: HDC,
+    font: HFONT,
+    color: u32,
+    [x, y, w, h]: [i32; 4],
+    alignment: u32,
+    value: &str,
+) {
     let mut rect = RECT {
         left: x,
         top: y,

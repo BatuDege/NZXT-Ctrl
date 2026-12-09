@@ -8,7 +8,7 @@ use crate::hid::{Controller, controllers};
 use crate::lighting::Color;
 use crate::profiles::{ChannelSettings, Profiles, Setting};
 use crate::system_info::{Details, Monitor, READINGS_READY, Readings};
-use fan::{FanPoll, FanRow};
+use fan::{FanEditor, FanPoll, FanRow};
 use native::{Layout, Theme, WIDTH, get_text, set_text, wide};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io;
@@ -34,9 +34,9 @@ pub(crate) const FAN_AGENT_PREFERENCE_CHANGED: u32 = WM_APP + 3;
 const BRIGHTNESS_DELAY_MS: u32 = 350;
 const FAN_TIMER_ID: usize = 1;
 const FAN_TIMER_TICK_MS: u32 = 150;
-const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 86];
-const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 86];
-const DEVICES_TOP: i32 = 260;
+const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 118];
+const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 118];
+const DEVICES_TOP: i32 = 270;
 const SIDEBAR_WIDTH: i32 = 176;
 const FAN_AGENT_PANEL: [i32; 4] = [24, 98, 876, 50];
 const FAN_TOP: i32 = 164;
@@ -129,7 +129,7 @@ impl Group {
         let mut fan_layout = Layout::new(parent, true);
         let accessories = device.accessories().ok();
         let result = (|| {
-            layout.label(device.name, [99, y + 13, 480, 28], theme.heading)?;
+            layout.label(device.name, [99, y + 13, 490, 28], theme.heading)?;
             let description = match &accessories {
                 Some(ports) => format!(
                     "{} von {} RGB-Ports belegt",
@@ -139,9 +139,14 @@ impl Group {
                 None => format!("{} RGB-Ports · Belegung unbekannt", device.channels),
             };
             layout.label(&description, [99, y + 42, 480, 20], theme.small)?;
+            layout.label(
+                "Alle Kanäle dieses Controllers",
+                [605, y + 11, 271, 20],
+                theme.small,
+            )?;
             let color =
-                layout.button("Gruppenfarbe", [626, y + 21, 136, 34], theme.normal, false)?;
-            let off = layout.button("Gruppe aus", [772, y + 21, 104, 34], theme.normal, false)?;
+                layout.button("Farbe wählen", [605, y + 32, 152, 32], theme.normal, false)?;
+            let off = layout.button("Alle aus", [767, y + 32, 109, 32], theme.normal, false)?;
             let mut rows = Vec::new();
             let mut row_y = y + 110;
             for channel in 1..=device.channels {
@@ -159,7 +164,7 @@ impl Group {
                 )?;
                 let name = layout.edit(
                     profiles.names.get(&key).map(String::as_str).unwrap_or(""),
-                    [138, row_y + 5, 283, 24],
+                    [138, row_y + 5, 310, 24],
                     theme.normal,
                     false,
                 )?;
@@ -174,14 +179,15 @@ impl Group {
                 if let Some(port) = port {
                     layout.label(
                         &accessory_description(port),
-                        [138, row_y + 31, 283, 20],
+                        [138, row_y + 31, 310, 20],
                         theme.small,
                     )?;
                 }
-                let swatch = layout.button("", [448, row_y, 148, 34], theme.normal, false)?;
-                let brightness = layout.edit("", [627, row_y + 5, 56, 24], theme.normal, true)?;
-                layout.label("%", [691, row_y + 7, 25, 23], theme.small)?;
-                let power = layout.button("An", [767, row_y, 109, 34], theme.normal, false)?;
+                let center = row_y + if port.is_some() { 8 } else { 0 };
+                let swatch = layout.button("", [482, center, 152, 34], theme.normal, false)?;
+                let brightness = layout.edit("", [663, center + 5, 57, 24], theme.normal, true)?;
+                layout.label("%", [726, center + 7, 25, 23], theme.small)?;
+                let power = layout.button("An", [767, center, 109, 34], theme.normal, false)?;
                 let row = Row {
                     top: row_y,
                     key,
@@ -196,7 +202,7 @@ impl Group {
                 };
                 row.show(draft.get(&row.key).copied().unwrap_or_default());
                 rows.push(row);
-                row_y += if port.is_some() { 66 } else { 49 };
+                row_y += if port.is_some() { 58 } else { 44 };
             }
             if rows.is_empty() {
                 layout.label(
@@ -212,10 +218,10 @@ impl Group {
             } else {
                 for (title, x, width) in [
                     ("Port", 48, 75),
-                    ("Kanalname", 138, 283),
-                    ("Farbe", 448, 148),
-                    ("Helligkeit", 627, 115),
-                    ("Status", 767, 109),
+                    ("Kanalname und Zubehör", 138, 310),
+                    ("Farbe", 482, 152),
+                    ("Helligkeit", 663, 91),
+                    ("An / Aus", 767, 109),
                 ] {
                     layout.label(title, [x, y + 84, width, 20], theme.small)?;
                 }
@@ -225,27 +231,23 @@ impl Group {
             let mut fans = Vec::new();
             let fan_channels = device.fan_channels();
             if fan_channels > 0 {
-                fan_layout.label(device.name, [99, fan_y + 19, 580, 30], theme.heading)?;
-                fan_layout.label(
-                    "Wähle pro Kanal eine Temperaturquelle oder einen manuellen Sollwert.",
-                    [99, fan_y + 46, 770, 20],
-                    theme.small,
-                )?;
-                let mut row_y = fan_y + 84;
-                fan_layout.label("Name", [154, row_y, 230, 20], theme.small)?;
-                fan_layout.label("Aktuell", [405, row_y, 182, 20], theme.small)?;
-                fan_layout.label("Steuerung", [596, row_y, 151, 20], theme.small)?;
-                row_y += 26;
+                fan_layout.label(device.name, [88, fan_y + 18, 310, 29], theme.heading)?;
+                let mut row_y = fan_y + 60;
+                fan_layout.label("Kanal", [44, row_y, 42, 20], theme.small)?;
+                fan_layout.label("Name", [94, row_y, 98, 20], theme.small)?;
+                fan_layout.label("U/min · PWM", [202, row_y, 116, 20], theme.small)?;
+                fan_layout.label("Modus", [322, row_y, 78, 20], theme.small)?;
+                row_y += 24;
                 for channel in 1..=fan_channels {
                     fans.push(FanRow::create(
                         &mut fan_layout,
                         theme,
-                        &device,
+                        &device.id,
                         channel,
                         row_y,
                         profiles,
                     )?);
-                    row_y += 103;
+                    row_y += 38;
                 }
                 fan_height = row_y - fan_y + 6;
             }
@@ -299,6 +301,7 @@ struct Toolbar {
     system_layout: Layout,
     mouse_layout: Layout,
     fan_controls: Layout,
+    fan_editor: FanEditor,
     sidebar: Layout,
     lighting: HWND,
     fans: HWND,
@@ -315,6 +318,10 @@ struct Toolbar {
     fan_empty: HWND,
     title: HWND,
     profile: HWND,
+    active_profile: HWND,
+    profile_state: HWND,
+    rgb_scope: HWND,
+    rgb_devices: HWND,
     load: HWND,
     save: HWND,
     status: HWND,
@@ -405,11 +412,14 @@ impl Toolbar {
         let profile = lighting_layout.profile_box([44, 139, 255, 230], theme.normal)?;
         let load = lighting_layout.button("Laden", [309, 134, 83, 34], theme.normal, false)?;
         let save = lighting_layout.button("Speichern", [400, 134, 114, 34], theme.normal, false)?;
+        let active_profile = lighting_layout.label("", [44, 180, 277, 22], theme.small)?;
+        let profile_state = lighting_layout.label("", [332, 180, 182, 22], theme.small)?;
         let channels =
-            lighting_layout.label("Alle RGB-Kanäle", [568, 109, 304, 20], theme.small)?;
+            lighting_layout.label("Alle Controller", [568, 109, 304, 20], theme.small)?;
         let color =
-            lighting_layout.button("Farbe wählen", [568, 134, 182, 34], theme.normal, true)?;
-        let off = lighting_layout.button("Alles aus", [760, 134, 120, 34], theme.normal, false)?;
+            lighting_layout.button("Farbe wählen", [568, 134, 182, 34], theme.normal, false)?;
+        let off = lighting_layout.button("Alle aus", [760, 134, 120, 34], theme.normal, false)?;
+        let rgb_scope = lighting_layout.label("", [568, 180, 312, 22], theme.small)?;
         let empty_title = lighting_layout.label(
             "Keine Controller verfügbar",
             [116, DEVICES_TOP + 23, 720, 27],
@@ -422,6 +432,9 @@ impl Toolbar {
         )?;
         for control in [
             label,
+            active_profile,
+            profile_state,
+            rgb_scope,
             load,
             save,
             channels,
@@ -432,7 +445,7 @@ impl Toolbar {
         ] {
             native::mark_panel(control);
         }
-        lighting_layout.label("Controller", [24, 209, 146, 32], theme.heading)?;
+        let rgb_devices = lighting_layout.label("Controller", [24, 226, 376, 32], theme.heading)?;
         let status = layout.label("", [24, 71, 876, 23], theme.small)?;
         Ok(Self {
             layout,
@@ -440,6 +453,7 @@ impl Toolbar {
             system_layout,
             mouse_layout,
             fan_controls,
+            fan_editor: FanEditor::create(parent, theme)?,
             sidebar,
             lighting,
             fans,
@@ -456,6 +470,10 @@ impl Toolbar {
             fan_empty,
             title,
             profile,
+            active_profile,
+            profile_state,
+            rgb_scope,
+            rgb_devices,
             load,
             save,
             status,
@@ -468,6 +486,12 @@ impl Toolbar {
     }
 
     fn show_devices(&self, count: usize, ports: usize) {
+        set_text(self.rgb_devices, &format!("Controller ({count})"));
+        let scope = match ports {
+            0 => "Keine RGB-Kanäle verfügbar".to_owned(),
+            _ => format!("{} verfügbar", rgb_channel_count(ports)),
+        };
+        set_text(self.rgb_scope, &scope);
         unsafe {
             EnableWindow(self.color, (ports > 0).into());
             EnableWindow(self.off, (ports > 0).into());
@@ -580,11 +604,20 @@ impl Window {
         let devices = controllers()?;
         let mut draft = self.draft.borrow_mut();
         let mut groups = self.groups.borrow_mut();
+        let editor = self.toolbar.get().map(|toolbar| &toolbar.fan_editor);
         for group in groups.iter() {
             for row in &group.rows {
                 draft.insert(row.key.clone(), row.setting()?);
             }
         }
+        let selected_key = editor.and_then(|editor| {
+            let selected = editor.selected.replace(null_mut());
+            groups
+                .iter()
+                .flat_map(|group| &group.fans)
+                .find(|fan| fan.select == selected)
+                .map(|fan| fan.key.clone())
+        });
         for group in groups.iter_mut() {
             for row in &group.rows {
                 row.cancel_brightness(parent);
@@ -594,7 +627,6 @@ impl Window {
         }
         groups.clear();
         self.discard_fan_poll();
-        let count = devices.len();
         let mut y = DEVICES_TOP;
         let mut fan_y = FAN_TOP;
         let profiles = self.profiles.borrow();
@@ -606,26 +638,27 @@ impl Window {
             }
             groups.push(group);
         }
-        let ports = groups.iter().map(|group| group.rows.len()).sum::<usize>();
-        drop(groups);
-        if self.tab.get() != Tab::Lighting {
-            self.status("");
-        }
-        self.update_view(parent, self.scroll.get());
-        if self.tab.get() != Tab::Lighting {
-            return Ok(());
-        }
-        match (count, &self.profile_error) {
-            (_, Some(error)) => self.status(error),
-            (0, _) => self.status(""),
-            _ => {
-                let channels = if ports == 1 {
-                    "RGB-Kanal"
-                } else {
-                    "RGB-Kanäle"
-                };
-                self.status(&format!("{count} verbunden  ·  {ports} {channels}"));
+        if let Some(editor) = editor {
+            let rows = groups
+                .iter()
+                .flat_map(|group| group.fans.iter().map(|fan| (group.fan_y, fan)));
+            if let Some((top, fan)) = rows
+                .clone()
+                .find(|(_, fan)| Some(&fan.key) == selected_key.as_ref())
+                .or_else(|| rows.clone().next())
+            {
+                editor.select(rows.map(|(_, fan)| fan), fan, top);
             }
+        }
+        drop(groups);
+        drop(profiles);
+        drop(draft);
+        self.status("");
+        self.update_view(parent, self.scroll.get());
+        if self.tab.get() == Tab::Lighting
+            && let Some(error) = &self.profile_error
+        {
+            self.status(error);
         }
         Ok(())
     }
@@ -661,8 +694,10 @@ impl Window {
             unsafe { ShowWindow(toolbar.sensor_install, SW_HIDE) };
             toolbar.mouse_layout.show(mouse);
             toolbar.fan_controls.show(fans);
+            toolbar.fan_editor.show(fans && last_fan.is_some());
             if lighting {
                 toolbar.show_devices(groups.len(), groups.iter().map(|g| g.rows.len()).sum());
+                self.refresh_lighting_profile(toolbar);
             }
             unsafe {
                 ShowWindow(
@@ -684,7 +719,13 @@ impl Window {
         } else if mouse {
             MOUSE_PANEL[1] + MOUSE_PANEL[3]
         } else if fans {
-            last_fan.map_or(FAN_TOP + EMPTY_HEIGHT, |g| g.fan_y + g.fan_height)
+            last_fan.map_or(FAN_TOP + EMPTY_HEIGHT, |g| {
+                let editor_bottom = self.toolbar.get().map_or(0, |toolbar| {
+                    let [_, y, _, height] = toolbar.fan_editor.panel();
+                    y + height
+                });
+                (g.fan_y + g.fan_height).max(editor_bottom)
+            })
         } else {
             groups
                 .last()
@@ -706,7 +747,7 @@ impl Window {
                 self.status("Automatische Lüftersteuerung konnte nicht gestartet werden.");
             } else {
                 self.next_fan_poll.set(Instant::now());
-                self.poll_fans();
+                self.poll_fans(parent);
             }
         } else {
             unsafe { KillTimer(parent, FAN_TIMER_ID) };
@@ -741,7 +782,7 @@ impl Window {
         let mut monitor = self.monitor.borrow_mut();
         if self.system_icon.borrow().is_none()
             && self.tab.get() != Tab::System
-            && (self.tab.get() != Tab::Fans || !self.has_curves())
+            && (self.tab.get() != Tab::Fans || !self.needs_fan_temperatures())
         {
             if monitor.take().is_some() {
                 self.details.borrow_mut().hardware_sampled = None;
@@ -763,6 +804,9 @@ impl Window {
             }
             *self.readings.borrow_mut() = sample.readings;
             *self.details.borrow_mut() = sample.details;
+        }
+        if self.tab.get() == Tab::Fans {
+            self.refresh_fan_editor(parent);
         }
         if self.tab.get() == Tab::System {
             self.update_sensor_install(parent);
@@ -916,6 +960,38 @@ impl Window {
         set_text(toolbar.profile, text);
     }
 
+    fn lighting_settings(&self) -> io::Result<ChannelSettings> {
+        let mut settings = self.draft.borrow().clone();
+        for row in self.groups.borrow().iter().flat_map(|group| &group.rows) {
+            settings.insert(row.key.clone(), row.setting()?);
+        }
+        Ok(settings)
+    }
+
+    fn refresh_lighting_profile(&self, toolbar: &Toolbar) {
+        let profiles = self.profiles.borrow();
+        let active = profiles
+            .active
+            .as_ref()
+            .and_then(|name| profiles.saved.get(name).map(|settings| (name, settings)));
+        let (caption, state) = if let Some((name, saved)) = active {
+            let state = match self.lighting_settings() {
+                Ok(settings) if matches_lighting_profile(&settings, saved) => "Gespeichert",
+                Ok(_) => "Ungespeicherte Änderungen",
+                Err(_) => "Helligkeit prüfen",
+            };
+            (format!("Aktiv · {name}"), state)
+        } else {
+            ("Kein Profil aktiv".into(), "")
+        };
+        if get_text(toolbar.active_profile) != caption {
+            set_text(toolbar.active_profile, &caption);
+        }
+        if get_text(toolbar.profile_state) != state {
+            set_text(toolbar.profile_state, state);
+        }
+    }
+
     fn update_store(&self, update: impl FnOnce(&mut Profiles)) -> io::Result<()> {
         let path = self
             .path
@@ -953,12 +1029,14 @@ impl Window {
                 "Gib einen Namen für das Beleuchtungsprofil ein.",
             ));
         }
-        let mut settings = self.draft.borrow().clone();
-        let mut names = Vec::new();
-        for row in self.groups.borrow().iter().flat_map(|group| &group.rows) {
-            settings.insert(row.key.clone(), row.setting()?);
-            names.push((row.key.clone(), get_text(row.name)));
-        }
+        let settings = self.lighting_settings()?;
+        let names: Vec<_> = self
+            .groups
+            .borrow()
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| (row.key.clone(), get_text(row.name)))
+            .collect();
         let existing = self.profiles.borrow().saved.get(&name).cloned();
         if existing
             .as_ref()
@@ -979,6 +1057,7 @@ impl Window {
         })?;
         *self.draft.borrow_mut() = settings;
         self.update_profile_list(toolbar, &name);
+        self.refresh_lighting_profile(toolbar);
         self.status(&format!("Profil „{name}“ gespeichert."));
         Ok(())
     }
@@ -1024,12 +1103,22 @@ impl Window {
                 "Für diese Auswahl sind keine RGB-Kanäle verfügbar.",
             ));
         };
-        let title = match scope {
-            Scope::All => "Farbe wählen · Alle RGB-Kanäle".into(),
-            Scope::Group(index) => format!("Gruppenfarbe · {}", groups[index].device.name),
-            Scope::Channel(_, channel) => format!("Farbe wählen · RGB {channel:02}"),
+        let count = 1 + rows.clone().count();
+        let (target, detail) = match scope {
+            Scope::All => ("Alle Controller".into(), rgb_channel_count(count)),
+            Scope::Group(index) => (groups[index].device.name.into(), rgb_channel_count(count)),
+            Scope::Channel(index, channel) => {
+                let alias = get_text(first.name);
+                let name = if alias.trim().is_empty() {
+                    format!("RGB {channel:02}")
+                } else {
+                    format!("RGB {channel:02} · {}", alias.trim())
+                };
+                (name, groups[index].device.name.into())
+            }
         };
-        if let Some(color) = picker::pick(parent, &self.theme, first.color.get(), &title)? {
+        if let Some(color) = picker::pick(parent, &self.theme, first.color.get(), &target, &detail)?
+        {
             for row in std::iter::once(first).chain(rows) {
                 row.set_color(color);
                 row.set_power(true);
@@ -1040,6 +1129,14 @@ impl Window {
     }
 
     fn apply(&self, parent: HWND, scope: Scope, off: bool) -> io::Result<()> {
+        let result = self.write_lighting(parent, scope, off);
+        if let Some(toolbar) = self.toolbar.get() {
+            self.refresh_lighting_profile(toolbar);
+        }
+        result
+    }
+
+    fn write_lighting(&self, parent: HWND, scope: Scope, off: bool) -> io::Result<()> {
         let groups = self.groups.borrow();
         let mut writes = Vec::new();
         for (index, group) in groups.iter().enumerate() {
@@ -1048,10 +1145,8 @@ impl Window {
                 if !scope.includes(index, row.channel) {
                     continue;
                 }
-                if off {
-                    row.set_power(false);
-                }
                 let color = if off {
+                    row.set_power(false);
                     Color::BLACK
                 } else {
                     row.setting()?.output()
@@ -1122,6 +1217,15 @@ impl Window {
         if source == toolbar.profile {
             return Ok(());
         }
+        let editor = &toolbar.fan_editor;
+        if notification == EN_CHANGE as usize && editor.edits_curve(source) {
+            self.invalidate_fan_editor(parent);
+            return Ok(());
+        }
+        if source == editor.mode && notification == CBN_SELCHANGE as usize {
+            self.update_view(parent, self.scroll.get());
+            return Ok(());
+        }
         if notification == BN_CLICKED as usize {
             if source == toolbar.sensor_install {
                 if self.sensor_setup.borrow().is_none()
@@ -1189,7 +1293,12 @@ impl Window {
                 };
                 if self.tab.replace(tab) != tab {
                     self.status("");
-                    self.update_view(parent, 0);
+                    let scroll = if tab == Tab::Fans && !editor.selected.get().is_null() {
+                        editor.panel()[1] - FAN_TOP
+                    } else {
+                        0
+                    };
+                    self.update_view(parent, scroll);
                 }
                 if tab == Tab::Mouse && self.battery_monitor.borrow().is_none() {
                     let result = self.with_battery_monitor(parent, |_| Ok(()));
@@ -1239,24 +1348,36 @@ impl Window {
         for (index, group) in groups.iter().enumerate() {
             if notification == EN_KILLFOCUS as usize {
                 if let Some(fan) = group.fans.iter().find(|fan| source == fan.name) {
-                    return self.name_changed(fan.name, &fan.key, "Lüftername gespeichert.");
+                    self.name_changed(fan.name, &fan.key, "Lüftername gespeichert.")?;
+                    if editor.selected.get() == fan.select {
+                        editor.show_title(fan);
+                    }
+                    return Ok(());
                 }
             }
-            if notification == CBN_SELCHANGE as usize
-                && let Some(fan) = group.fans.iter().find(|fan| source == fan.mode)
-            {
-                fan.update_mode();
-                return Ok(());
-            }
             if notification == BN_CLICKED as usize {
+                if let Some(fan) = group.fans.iter().find(|fan| source == fan.select) {
+                    editor.select(
+                        groups.iter().flat_map(|group| &group.fans),
+                        fan,
+                        group.fan_y,
+                    );
+                    self.update_view(parent, self.scroll.get().min(group.fan_y - 16));
+                    return Ok(());
+                }
                 if source == group.off {
                     return self.apply(parent, Scope::Group(index), true);
                 }
                 if source == group.color {
                     return self.pick_color(parent, Scope::Group(index));
                 }
-                if let Some(fan) = group.fans.iter().find(|fan| source == fan.apply) {
-                    let settings = fan.edited_settings()?;
+                if source == editor.apply
+                    && let Some(fan) = group
+                        .fans
+                        .iter()
+                        .find(|fan| fan.select == editor.selected.get())
+                {
+                    let settings = editor.edited_settings(fan)?;
                     self.update_store(|data| {
                         data.fans.insert(fan.key.clone(), settings);
                     })?;
@@ -1281,6 +1402,7 @@ impl Window {
                 let scope = Scope::Channel(index, row.channel);
                 if source == row.brightness {
                     if notification == EN_CHANGE as usize {
+                        self.refresh_lighting_profile(toolbar);
                         let due =
                             Instant::now() + Duration::from_millis(u64::from(BRIGHTNESS_DELAY_MS));
                         row.brightness_due.set(Some(due));
@@ -1334,6 +1456,9 @@ impl Window {
             toolbar.sidebar.position(sidebar_left, 0);
             toolbar
                 .fan_controls
+                .position(self.left.get(), self.scroll.get());
+            toolbar
+                .fan_editor
                 .position(self.left.get(), self.scroll.get());
             toolbar.layout.position(self.left.get(), self.scroll.get());
             toolbar
@@ -1405,11 +1530,12 @@ impl Window {
                 }
                 for panel in panels {
                     let top = panel.fan_y - scroll;
-                    native::draw_panel(dc, x + 24, top, CARD_WIDTH, panel.fan_height);
-                    native::draw_controller_icon(dc, x + 48, top + 18, 38);
-                    native::draw_divider(dc, x + 48, top + 66, CARD_WIDTH - 48);
+                    native::draw_panel(dc, x + 24, top, fan::LIST_WIDTH, panel.fan_height);
+                    native::draw_controller_icon(dc, x + 44, top + 14, 34);
+                    native::draw_divider(dc, x + 44, top + 51, fan::LIST_WIDTH - 40);
                 }
             }
+            self.paint_fan_editor(dc);
             unsafe { EndPaint(window, &paint) };
             return;
         }
@@ -1432,6 +1558,41 @@ impl Window {
             }
         }
         unsafe { EndPaint(window, &paint) };
+    }
+}
+
+fn matches_lighting_profile(current: &ChannelSettings, saved: &ChannelSettings) -> bool {
+    current.keys().chain(saved.keys()).all(|key| {
+        current.get(key).copied().unwrap_or_default() == saved.get(key).copied().unwrap_or_default()
+    })
+}
+
+fn rgb_channel_count(ports: usize) -> String {
+    if ports == 1 {
+        "1 RGB-Kanal".into()
+    } else {
+        format!("{ports} RGB-Kanäle")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_status_treats_missing_channels_as_default_settings() {
+        let saved = ChannelSettings::from([("controller/1".into(), Setting::default())]);
+        let mut current = saved.clone();
+        current.insert("controller/2".into(), Setting::default());
+        assert!(matches_lighting_profile(&current, &saved));
+
+        current.get_mut("controller/2").unwrap().on = false;
+        assert!(!matches_lighting_profile(&current, &saved));
+        current.remove("controller/2");
+        current.get_mut("controller/1").unwrap().brightness = 42;
+        assert!(!matches_lighting_profile(&current, &saved));
+        current.insert("controller/1".into(), Setting::default());
+        assert!(matches_lighting_profile(&current, &saved));
     }
 }
 
@@ -1572,7 +1733,7 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_TIMER if wparam == FAN_TIMER_ID => {
                     state.update_fan_agent_controls();
-                    state.poll_fans();
+                    state.poll_fans(window);
                     return 0;
                 }
                 READINGS_READY => {

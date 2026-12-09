@@ -52,9 +52,9 @@ Bei Nvidia-Grafikkarten liefert NVML die GPU-Temperatur, den Grafiktakt und die 
 
 ## Bedienung
 
-1. Öffne **Beleuchtung**, um Farben und Helligkeit einzustellen. Mit **Neu suchen** kannst du die Geräteliste nach dem Anschließen eines Controllers aktualisieren.
-2. Gib unter **Beleuchtungsprofil** einen Namen ein und klicke auf **Speichern**. Wähle anschließend ein gespeichertes Profil aus und klicke auf **Laden**, um es anzuwenden.
-3. Öffne für den RGB & Fan Controller V2 den Bereich **Lüfter**. Die App zeigt die aktuelle Drehzahl in U/min und die Ansteuerung in Prozent an. Wähle pro Kanal **Manuell**, **CPU-Kurve** oder **GPU-Kurve**. Gib den festen Sollwert oder vier Kurvenpunkte in °C und Prozent ein und bestätige mit **Setzen**.
+1. Öffne **Beleuchtung**, um Farbe, Helligkeit und Ein/Aus je Kanal einzustellen. Die Sammelaktionen stehen unter **Alle Controller** oder direkt im jeweiligen Controller. Der Farbdialog zeigt, welche Kanäle die Auswahl betrifft. Mit **Neu suchen** kannst du die Geräteliste nach dem Anschließen eines Controllers aktualisieren.
+2. Gib unter **Beleuchtungsprofil** einen Namen ein und klicke auf **Speichern**. Wähle ein gespeichertes Profil aus und klicke auf **Laden**, um es anzuwenden. Unter der Profilauswahl stehen das aktive Profil und der Status der aktuellen Einstellungen.
+3. Öffne für den RGB & Fan Controller V2 den Bereich **Lüfter**. Die Kanalliste zeigt Drehzahl, Ansteuerung und den gespeicherten Modus. Klicke auf eine Kanalnummer, um rechts **Manuell**, **CPU-Kurve** oder **GPU-Kurve** zu wählen. Im Kurvenmodus zeigt das Diagramm die vier eingegebenen Punkte und markiert bei verfügbaren Sensordaten die aktuelle Temperatur auf der Kurve. Übernimm den Sollwert oder die Kurve mit **Setzen**.
 
 Zwischen zwei Kurvenpunkten berechnet die App den Sollwert linear. Unterhalb und oberhalb der Kurve gilt der jeweils nächste Endpunkt. Fehlt die gewählte Temperatur, setzt die App den Kanal auf 100 %, bis wieder ein Messwert vorliegt. Die Kurvensteuerung läuft in allen Tabs, solange NZXT Ctrl geöffnet ist.
 

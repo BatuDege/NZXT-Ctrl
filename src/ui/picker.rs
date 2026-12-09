@@ -101,7 +101,8 @@ struct Controls {
 
 struct Picker<'a> {
     theme: &'a Theme,
-    title: &'a str,
+    target: &'a str,
+    detail: &'a str,
     hsv: Cell<Hsv>,
     valid: Cell<bool>,
     updating: Cell<bool>,
@@ -109,16 +110,17 @@ struct Picker<'a> {
     init_error: Cell<Option<io::Error>>,
 }
 
+const SCOPE_HEIGHT: i32 = 52;
 const PREVIEW: RECT = RECT {
     left: 178,
-    top: 232,
+    top: 232 + SCOPE_HEIGHT,
     right: 318,
-    bottom: 260,
+    bottom: 260 + SCOPE_HEIGHT,
 };
 
 impl Picker<'_> {
     fn init(&self, dialog: HWND) -> io::Result<()> {
-        set_text(dialog, self.title);
+        set_text(dialog, "Farbe wählen");
         unsafe {
             let dark = 1_i32;
             DwmSetWindowAttribute(
@@ -129,7 +131,7 @@ impl Picker<'_> {
             );
             let mut size = RECT {
                 right: 336,
-                bottom: 328,
+                bottom: 328 + SCOPE_HEIGHT,
                 ..Default::default()
             };
             AdjustWindowRectEx(
@@ -170,28 +172,52 @@ impl Picker<'_> {
         let field = gradient_control(dialog, FIELD, "Sättigung und Helligkeit", 18, 262)?;
         let hue = gradient_control(dialog, HUE, "Farbton", 292, 26)?;
         let mut layout = Layout::new(dialog, false);
-        layout.label("Palette", [18, 155, 194, 18], self.theme.small)?;
+        layout.label(self.target, [18, 11, 300, 26], self.theme.heading)?;
+        layout.label(self.detail, [18, 39, 300, 20], self.theme.small)?;
+        layout.label(
+            "Palette",
+            [18, 155 + SCOPE_HEIGHT, 194, 18],
+            self.theme.small,
+        )?;
         let mut palette = Vec::new();
         for (i, (name, _)) in PRESETS.iter().enumerate() {
             let chip = layout.button(
                 name,
-                [18 + i as i32 * 38, 177, 34, 24],
+                [18 + i as i32 * 38, 177 + SCOPE_HEIGHT, 34, 24],
                 self.theme.normal,
                 false,
             )?;
             unsafe { SetWindowLongPtrW(chip, GWLP_ID, (FIRST_PRESET + i as i32) as isize) };
             palette.push(chip);
         }
-        let label = layout.label("Hex-Wert", [18, 211, 156, 18], self.theme.small)?;
-        layout.label("Vorschau", [178, 211, 140, 18], self.theme.small)?;
+        let label = layout.label(
+            "Hex-Wert",
+            [18, 211 + SCOPE_HEIGHT, 156, 18],
+            self.theme.small,
+        )?;
+        layout.label(
+            "Vorschau",
+            [178, 211 + SCOPE_HEIGHT, 140, 18],
+            self.theme.small,
+        )?;
         let hex = layout.edit(
             &hex_text(self.hsv.get().color()),
-            [18, 232, 144, 28],
+            [18, PREVIEW.top, 144, 28],
             self.theme.normal,
             false,
         )?;
-        let cancel = layout.button("Abbrechen", [76, 279, 111, 32], self.theme.normal, false)?;
-        let accept = layout.button("Übernehmen", [196, 279, 122, 32], self.theme.normal, true)?;
+        let cancel = layout.button(
+            "Abbrechen",
+            [76, 279 + SCOPE_HEIGHT, 111, 32],
+            self.theme.normal,
+            false,
+        )?;
+        let accept = layout.button(
+            "Übernehmen",
+            [196, 279 + SCOPE_HEIGHT, 122, 32],
+            self.theme.normal,
+            true,
+        )?;
         unsafe {
             SetWindowLongPtrW(hex, GWLP_ID, HEX as isize);
             SendMessageW(hex, EM_SETLIMITTEXT, 7, 0);
@@ -259,7 +285,8 @@ pub(super) fn pick(
     owner: HWND,
     theme: &Theme,
     initial: Color,
-    title: &str,
+    target: &str,
+    detail: &str,
 ) -> io::Result<Option<Color>> {
     let instance = unsafe { GetModuleHandleW(null()) };
     let class_name = w!("NzxtCtrlColorGradient");
@@ -279,7 +306,8 @@ pub(super) fn pick(
     }
     let state = Picker {
         theme,
-        title,
+        target,
+        detail,
         hsv: Cell::new(Hsv::from_color(initial, 0.)),
         valid: Cell::new(true),
         updating: Cell::new(false),
@@ -422,7 +450,7 @@ fn gradient_control(dialog: HWND, id: i32, name: &str, x: i32, width: i32) -> io
             native::wide(name).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             x,
-            18,
+            18 + SCOPE_HEIGHT,
             width,
             126,
             dialog,
