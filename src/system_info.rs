@@ -1,7 +1,6 @@
 mod hardware;
 mod resources;
 
-use crate::hid::{MouseBattery, lift_elite_battery};
 use hardware::Hardware;
 pub(crate) use hardware::Nvidia;
 use resources::Network;
@@ -9,8 +8,6 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::io;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,7 +28,6 @@ pub struct Readings {
     pub gpu: Option<u8>,
     pub ram: Option<u8>,
     pub ram_bytes: Option<(u64, u64)>,
-    pub mouse: Option<MouseBattery>,
 }
 
 #[derive(Default)]
@@ -46,28 +42,23 @@ pub struct Details {
 }
 
 pub struct Sample {
-    pub readings: Option<Readings>,
+    pub readings: Readings,
     pub details: Details,
 }
 
 pub struct Monitor {
     pub readings: Receiver<Sample>,
-    companion: Arc<AtomicBool>,
     _stop: Sender<()>,
 }
 
 impl Monitor {
-    pub fn start(window: HWND, with_companion: bool) -> io::Result<Self> {
+    pub fn start(window: HWND) -> io::Result<Self> {
         let (stop, stopped) = mpsc::channel::<()>();
         let (send, readings) = mpsc::sync_channel(1);
-        let companion = Arc::new(AtomicBool::new(with_companion));
-        let shared = Arc::clone(&companion);
         let window = window as usize;
         thread::Builder::new().spawn(move || {
             let counters = Counters::open();
             let mut cpu = cpu_times();
-            let mut mouse = None;
-            let mut next_mouse = Instant::now();
             let mut network = Network::default();
             let mut hardware = Hardware::default();
             let mut hardware_sampled = None;
@@ -78,11 +69,6 @@ impl Monitor {
             let mut next_storage = Instant::now();
             loop {
                 let now = Instant::now();
-                let with_companion = shared.load(Ordering::Relaxed);
-                if !with_companion && now >= next_mouse {
-                    mouse = lift_elite_battery();
-                    next_mouse = now + Duration::from_secs(10);
-                }
                 let counters = counters.as_ref().filter(|c| c.collect());
                 let cpu = cpu_usage(&mut cpu);
                 if now >= next_hardware {
@@ -102,12 +88,11 @@ impl Monitor {
                     next_storage = Instant::now() + Duration::from_secs(15);
                 }
                 let sample = Sample {
-                    readings: (!with_companion).then(|| Readings {
+                    readings: Readings {
                         cpu,
                         gpu: counters.and_then(Counters::gpu_usage),
-                        mouse,
                         ..memory_usage()
-                    }),
+                    },
                     details: Details {
                         hardware: hardware.clone(),
                         hardware_sampled,
@@ -133,13 +118,8 @@ impl Monitor {
         })?;
         Ok(Self {
             readings,
-            companion,
             _stop: stop,
         })
-    }
-
-    pub fn set_companion(&self, running: bool) {
-        self.companion.store(running, Ordering::Relaxed);
     }
 }
 

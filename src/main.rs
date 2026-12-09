@@ -15,6 +15,8 @@ mod sensor_service;
 #[cfg(windows)]
 mod system_info;
 #[cfg(windows)]
+mod tray;
+#[cfg(windows)]
 mod ui;
 
 #[cfg(windows)]
@@ -33,6 +35,25 @@ fn main() {
         .is_some_and(|arg| arg == "--sensor-service")
     {
         std::process::exit(sensor_service::dispatch());
+    }
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+    {
+        Some(tray::ARG) => {
+            if let Err(error) = tray::run() {
+                ui::show_startup_error(&std::io::Error::other(error.to_string()));
+            }
+            return;
+        }
+        Some("--demo-history") => {
+            if let Err(error) = tray::run_history_demo() {
+                ui::show_startup_error(&std::io::Error::other(error.to_string()));
+            }
+            return;
+        }
+        _ => {}
     }
     if let Err(error) = ui::run() {
         ui::show_startup_error(&error);

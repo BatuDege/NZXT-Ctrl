@@ -2,7 +2,7 @@ mod fan;
 mod native;
 mod picker;
 mod system;
-mod taskbar;
+use crate::tray::{client as battery_tray, system::SystemIcon};
 
 use crate::hid::{Controller, controllers};
 use crate::lighting::Color;
@@ -465,7 +465,9 @@ struct Window {
     monitor: RefCell<Option<Monitor>>,
     readings: RefCell<Readings>,
     details: RefCell<Details>,
-    widget: RefCell<Option<taskbar::Widget>>,
+    system_icon: RefCell<Option<SystemIcon>>,
+    battery_monitor: RefCell<Option<battery_tray::BatteryMonitor>>,
+    battery: Cell<Option<battery_tray::Battery>>,
     fan_poll: RefCell<Option<FanPoll>>,
     next_fan_poll: Cell<Instant>,
     theme: Theme,
@@ -505,7 +507,9 @@ impl Window {
             monitor: RefCell::new(None),
             readings: RefCell::new(Readings::default()),
             details: RefCell::new(Details::default()),
-            widget: RefCell::new(None),
+            system_icon: RefCell::new(None),
+            battery_monitor: RefCell::new(None),
+            battery: Cell::new(None),
             fan_poll: RefCell::new(None),
             next_fan_poll: Cell::new(Instant::now()),
             theme: Theme::new(),
@@ -677,16 +681,16 @@ impl Window {
     }
 
     fn sync_monitor(&self, parent: HWND) -> io::Result<()> {
-        let companion = self.widget.borrow().is_some();
         let mut monitor = self.monitor.borrow_mut();
-        if self.tab.get() != Tab::System && (self.tab.get() != Tab::Fans || !self.has_curves()) {
+        if self.system_icon.borrow().is_none()
+            && self.tab.get() != Tab::System
+            && (self.tab.get() != Tab::Fans || !self.has_curves())
+        {
             if monitor.take().is_some() {
                 self.details.borrow_mut().hardware_sampled = None;
             }
-        } else if let Some(monitor) = monitor.as_ref() {
-            monitor.set_companion(companion);
-        } else {
-            *monitor = Some(Monitor::start(parent, companion)?);
+        } else if monitor.is_none() {
+            *monitor = Some(Monitor::start(parent)?);
         }
         drop(monitor);
         self.update_system_info(parent);
@@ -697,17 +701,16 @@ impl Window {
         if let Some(monitor) = self.monitor.borrow().as_ref()
             && let Ok(sample) = monitor.readings.try_recv()
         {
-            if self.widget.borrow().is_none()
-                && let Some(reading) = sample.readings
-            {
-                *self.readings.borrow_mut() = reading;
+            if let Some(icon) = self.system_icon.borrow_mut().as_mut() {
+                icon.update(&sample.readings);
             }
+            *self.readings.borrow_mut() = sample.readings;
             *self.details.borrow_mut() = sample.details;
         }
         if self.tab.get() == Tab::System
             && let Some(toolbar) = self.toolbar.get()
         {
-            let mouse = self.readings.borrow().mouse.map_or_else(
+            let mouse = self.battery.get().map_or_else(
                 || "Akku nicht verfügbar".into(),
                 |battery| {
                     let charging = if battery.charging { " · Lädt" } else { "" };
@@ -732,46 +735,37 @@ impl Window {
         }
     }
 
-    fn update_taskbar(&self, parent: HWND) {
-        let mut widget = self.widget.borrow_mut();
-        let Some(companion) = widget.as_mut() else {
-            return;
-        };
-        let (reading, exited, incompatible) = companion.take_update();
-        if incompatible {
-            companion.stop();
-            self.update_taskbar_toggles(companion.displays, false);
-            self.status("BatteryHub ist veraltet. Erstelle den Begleitprozess mit integration/build-batteryhub.ps1 neu.");
+    fn with_battery_monitor(
+        &self,
+        parent: HWND,
+        action: impl FnOnce(&mut battery_tray::BatteryMonitor) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut monitor = self.battery_monitor.borrow_mut();
+        if monitor.is_none() {
+            *monitor = Some(battery_tray::BatteryMonitor::start(parent)?);
         }
-        if exited {
-            let stopping = companion.stopping();
-            widget.take();
-            drop(widget);
-            self.update_taskbar_toggles(taskbar::Displays::default(), true);
-            if let Err(error) = self.sync_monitor(parent) {
-                self.status(&error.to_string());
-            } else if !stopping {
-                self.status("Die BatteryHub-Taskleistenanzeige wurde beendet.");
-            }
-        } else if let Some(reading) = reading {
-            *self.readings.borrow_mut() = reading;
-            drop(widget);
-            self.update_system_info(parent);
-        }
+        action(monitor.as_mut().expect("started battery monitor"))
     }
 
-    fn update_taskbar_toggles(&self, displays: taskbar::Displays, enabled: bool) {
-        if let Some(toolbar) = self.toolbar.get() {
-            for (toggle, active) in [
-                (toolbar.system_toggle, displays.system),
-                (toolbar.battery_toggle, displays.battery),
-            ] {
-                native::update_power(toggle, active);
-                unsafe { EnableWindow(toggle, enabled.into()) };
+    fn update_battery(&self, parent: HWND) {
+        let mut slot = self.battery_monitor.borrow_mut();
+        let Some(monitor) = slot.as_ref() else { return };
+        loop {
+            match monitor.updates.try_recv() {
+                Ok(reading) => self.battery.set(reading),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    slot.take();
+                    self.battery.set(None);
+                    if let Some(toolbar) = self.toolbar.get() {
+                        native::update_power(toolbar.battery_toggle, false);
+                    }
+                    break;
+                }
             }
         }
+        self.update_system_info(parent);
     }
-
     fn update_profile_list(&self, toolbar: &Toolbar, text: &str) {
         unsafe {
             SendMessageW(toolbar.profile, CB_RESETCONTENT, 0, 0);
@@ -1012,11 +1006,7 @@ impl Window {
                 return result.and(startup);
             }
             if source == toolbar.battery_details {
-                let mut widget = self.widget.borrow_mut();
-                return match widget.as_mut() {
-                    Some(companion) => companion.open_battery_overview(),
-                    None => taskbar::open_battery_overview(),
-                };
+                return self.with_battery_monitor(parent, battery_tray::BatteryMonitor::open);
             }
             if source == toolbar.scan {
                 return self.refresh(parent);
@@ -1032,32 +1022,29 @@ impl Window {
                 if self.tab.replace(tab) != tab {
                     self.status("");
                     self.update_view(parent, 0);
+                    if tab == Tab::System {
+                        self.with_battery_monitor(parent, |_| Ok(()))?;
+                    }
                 }
                 return Ok(());
             }
-            if source == toolbar.system_toggle || source == toolbar.battery_toggle {
-                let displays;
-                {
-                    let mut widget = self.widget.borrow_mut();
-                    let mut desired = widget
-                        .as_ref()
-                        .map_or_else(taskbar::Displays::default, |companion| companion.displays);
-                    if source == toolbar.system_toggle {
-                        desired.system = !desired.system;
-                    } else {
-                        desired.battery = !desired.battery;
-                    }
-                    if let Some(companion) = widget.as_mut() {
-                        companion.set_displays(desired)?;
-                    } else {
-                        *widget = Some(taskbar::Widget::start(parent, desired)?);
-                    }
-                    displays = desired;
+            if source == toolbar.system_toggle {
+                let enabled = self.system_icon.borrow().is_none();
+                if enabled {
+                    *self.system_icon.borrow_mut() =
+                        Some(SystemIcon::new(&self.readings.borrow())?);
+                } else {
+                    self.system_icon.borrow_mut().take();
                 }
-                self.sync_monitor(parent)?;
-                self.update_taskbar_toggles(displays, displays.any());
-                self.status("");
-                return Ok(());
+                native::update_power(toolbar.system_toggle, enabled);
+                return self.sync_monitor(parent);
+            }
+            if source == toolbar.battery_toggle {
+                return self.with_battery_monitor(parent, |monitor| {
+                    monitor.toggle_tray()?;
+                    native::update_power(toolbar.battery_toggle, monitor.tray_visible);
+                    Ok(())
+                });
             }
             if source == toolbar.save {
                 return self.save_profile(parent, toolbar);
@@ -1409,8 +1396,8 @@ unsafe extern "system" fn window_proc(
                     state.update_system_info(window);
                     return 0;
                 }
-                taskbar::COMPANION_UPDATE => {
-                    state.update_taskbar(window);
+                battery_tray::BATTERY_UPDATE => {
+                    state.update_battery(window);
                     return 0;
                 }
                 FAN_AGENT_PREFERENCE_CHANGED => {
@@ -1503,7 +1490,8 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_DESTROY => {
                     KillTimer(window, FAN_TIMER_ID);
-                    state.widget.borrow_mut().take();
+                    state.battery_monitor.borrow_mut().take();
+                    state.system_icon.borrow_mut().take();
                     state.monitor.borrow_mut().take();
                     PostQuitMessage(0);
                     return 0;

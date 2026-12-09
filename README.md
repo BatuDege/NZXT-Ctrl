@@ -10,9 +10,9 @@ NZXT Ctrl ist eine Windows-Desktopanwendung zur Steuerung der RGB-Beleuchtung un
 - Beleuchtungsprofile mit Farbe, Helligkeit und Ein-/Aus-Zustand speichern und laden.
 - Beim RGB & Fan Controller V2 pro Lüfterkanal Drehzahl und Ansteuerung anzeigen und einen manuellen Sollwert oder eine temperaturgesteuerte CPU- oder GPU-Lüfterkurve wählen.
 - Unter **Lüfter → Lüfter-Agent** steuerst du auch den Autostart für dein Windows-Konto. Bei der Anmeldung startet der eingeschaltete Agent im Hintergrund und übernimmt die gespeicherten Lüfterwerte und Kurven. Das App-Fenster bleibt geschlossen. Per Rechtsklick auf das Symbol im Infobereich kannst du NZXT Ctrl öffnen oder den Agenten beenden. Ausschalten und Beenden deaktivieren den Autostart. Die zuletzt gesetzten Lüfterwerte bleiben dabei aktiv.
-- Unter **Systeminfo** die aktuelle Auslastung von CPU, GPU und RAM anzeigen. Im Abschnitt **Taskleiste** lassen sich **CPU, GPU und RAM** gemeinsam und der **Mausakku** separat einschalten. Wenn das System-Widget keinen Platz findet, zeigt BatteryHub die Auslastung im Infobereich der Taskleiste an. Solange mindestens ein BatteryHub-Widget aktiv ist, nutzt auch der Tab die Messwerte von BatteryHub. Beim Beenden von NZXT Ctrl verschwinden beide Widgets.
+- Unter **Systeminfo** die Auslastung von CPU, GPU und RAM anzeigen. Deren gemeinsames Symbol und das Symbol für den Mausakku lassen sich unter **Taskleiste** separat für den Windows-Infobereich einschalten.
 - Der Tab zeigt Auslastungsringe, CPU- und GPU-Sensordaten, belegten und verfügbaren RAM sowie den Windows-Systemcache. Darunter stehen die lokalen IP-Adressen und Übertragungsraten aktiver Netzwerkadapter sowie belegter und freier Platz lokaler Laufwerke. SSD und HDD werden gekennzeichnet, wenn Windows die Geräteart meldet.
-- Akku und Ladestatus der **NZXT Lift Elite Wireless** über den 2,4-GHz-Dongle (`1E71:2101`) oder das USB-Kabel (`1E71:2129`) unter **Systeminfo** anzeigen. **Akkuübersicht öffnen** zeigt auch bei ausgeschaltetem Taskleisten-Widget Geräteinformationen, Verlauf und Statistik. Das HID-Telemetrieprotokoll ist bei [HaloBattery](https://github.com/HeyOkay/HaloBattery/blob/main/docs/protocols.md#nzxt-lift-elite-wireless-1e712101) dokumentiert.
+- Akku und Ladestatus der **NZXT Lift Elite Wireless** über den 2,4-GHz-Dongle (USB-ID 1E71:2101) oder das USB-Kabel (USB-ID 1E71:2129) unter **Systeminfo** anzeigen. **Akkuübersicht öffnen** zeigt auch bei ausgeschaltetem Akkusymbol Ladestand, Spannung, Restzeitschätzung und Verlauf. Dort lassen sich Abfrageintervall und Warnschwelle einstellen. Bei eingeschaltetem Akkusymbol erscheinen Akkuwarnungen im Windows-Infobereich. Der Akku-Monitor endet mit NZXT Ctrl.
 
 ## Unterstützte Controller
 
@@ -33,14 +33,6 @@ cd NZXT-Ctrl
 cargo build --release --locked
 .\target\release\NZXT-Ctrl.exe
 ```
-
-### Taskleistenanzeige bauen
-
-```powershell
-.\integration\build-batteryhub.ps1
-```
-
-Das Skript baut [BatteryHub v2.6](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/v2.6) als separaten Begleitprozess und legt `batteryhub-nzxt.exe` neben NZXT Ctrl in `target\debug` und `target\release` ab. Mit `-SourceRepository <Pfad>` kann ein vorhandener BatteryHub-Clone verwendet werden. Die Optionen dieses Begleitprozesses liegen unter `HKCU\Software\BatteryHub\NZXT-Ctrl`. Der BatteryHub-Quellcode steht unter GPL-3.0-or-later. Der genaue Quellstand ist im Build-Skript verankert, und [batteryhub.patch](integration/batteryhub.patch) enthält die Änderungen für NZXT Ctrl.
 
 ### Hardware-Sensoren
 
