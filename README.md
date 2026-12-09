@@ -9,10 +9,11 @@ NZXT Ctrl ist eine Windows-Desktopanwendung zur Steuerung der RGB-Beleuchtung un
 - Belegte RGB-Anschlüsse und erkanntes Zubehör anzeigen sowie Kanäle benennen.
 - Beleuchtungsprofile mit Farbe, Helligkeit und Ein-/Aus-Zustand speichern und laden.
 - Beim RGB & Fan Controller V2 pro Lüfterkanal Drehzahl und Ansteuerung anzeigen und einen manuellen Sollwert oder eine temperaturgesteuerte CPU- oder GPU-Lüfterkurve wählen.
-- Unter **Lüfter → Lüfter-Agent** steuerst du auch den Autostart für dein Windows-Konto. Bei der Anmeldung startet der eingeschaltete Agent im Hintergrund und übernimmt die gespeicherten Lüfterwerte und Kurven. Das App-Fenster bleibt geschlossen. Per Rechtsklick auf das Symbol im Infobereich kannst du NZXT Ctrl öffnen oder den Agenten beenden. Ausschalten und Beenden deaktivieren den Autostart. Die zuletzt gesetzten Lüfterwerte bleiben dabei aktiv.
-- Unter **Systeminfo** die Auslastung von CPU, GPU und RAM anzeigen. Deren gemeinsames Symbol und das Symbol für den Mausakku lassen sich unter **Taskleiste** separat für den Windows-Infobereich einschalten.
-- Der Tab zeigt Auslastungsringe, CPU- und GPU-Sensordaten, belegten und verfügbaren RAM sowie den Windows-Systemcache. Darunter stehen die lokalen IP-Adressen und Übertragungsraten aktiver Netzwerkadapter sowie belegter und freier Platz lokaler Laufwerke. SSD und HDD werden gekennzeichnet, wenn Windows die Geräteart meldet.
-- Akku und Ladestatus der **NZXT Lift Elite Wireless** über den 2,4-GHz-Dongle (USB-ID 1E71:2101) oder das USB-Kabel (USB-ID 1E71:2129) unter **Systeminfo** anzeigen. **Akkuübersicht öffnen** zeigt auch bei ausgeschaltetem Akkusymbol Ladestand, Spannung, Restzeitschätzung und Verlauf. Dort lassen sich Abfrageintervall und Warnschwelle einstellen. Bei eingeschaltetem Akkusymbol erscheinen Akkuwarnungen im Windows-Infobereich. Der Akku-Monitor endet mit NZXT Ctrl.
+- Die Kopfzeile zeigt die erkannten NZXT-Controller und den Verbindungsstatus der Maus in jedem Tab. **Neu suchen** aktualisiert beide. Die Maus wird schon beim Öffnen der App gesucht.
+- Unter **Lüfter → Lüfter-Agent** siehst du den aktuellen Prozessstatus und den Windows-Autostart-Eintrag getrennt. Der Schalter **Hintergrundbetrieb** steuert den Agenten und seinen Autostart für dein Windows-Konto. Bei der Anmeldung startet der eingeschaltete Agent im Hintergrund und übernimmt die gespeicherten Lüfterwerte und Kurven. Das App-Fenster bleibt geschlossen. Per Rechtsklick auf das Symbol im Infobereich kannst du NZXT Ctrl öffnen oder den Agenten beenden. Ausschalten und Beenden deaktivieren den Autostart. Die zuletzt gesetzten Lüfterwerte bleiben dabei aktiv.
+- **Systeminfo** zeigt oben CPU- und GPU-Temperatur, drehende Lüfterkanäle und den Mausakku. Darunter stehen die Auslastung von CPU, GPU und RAM sowie Takt, Leistung und Windows-Systemcache. Das gemeinsame Symbol für CPU, GPU und RAM lässt sich dort für den Windows-Infobereich einschalten.
+- Unter **Netzwerk** stehen lokale IP-Adressen und Übertragungsraten aktiver Adapter. **Laufwerke** zeigt belegten und freien Platz sowie SSD oder HDD, wenn Windows die Geräteart meldet. **Sensor-Setup** zeigt den Status der Temperatursensoren und bietet bei Bedarf die Einrichtung an.
+- Akku und Ladestatus der **NZXT Lift Elite Wireless** werden über den 2,4-GHz-Dongle (USB-ID 1E71:2101) oder das USB-Kabel (USB-ID 1E71:2129) gelesen. Im Tab **Maus** zeigt **Akkuübersicht öffnen** Ladestand, Spannung, Restzeitschätzung und Verlauf. Dort lassen sich Abfrageintervall und Warnschwelle einstellen. Bei eingeschaltetem Akkusymbol erscheinen Akkuwarnungen im Windows-Infobereich. Der Akku-Monitor endet mit NZXT Ctrl.
 
 ## Unterstützte Controller
 
@@ -38,7 +39,7 @@ cargo build --release --locked
 
 Auf unterstützten Intel-x64-Prozessoren liest der **NZXT Ctrl Sensor Service** die CPU-Pakettemperatur und die RAPL-Paketenergie über den installierten [PawnIO-Treiber](https://pawnio.eu/) und das mitgelieferte, signierte IntelMSR-Modul. Die mittlere Paketleistung wird aus zwei Energiemessungen berechnet. Der Dienst startet automatisch mit Windows. Die Desktop-App und der Lüfter-Agent lesen seine Messwerte mit normalen Benutzerrechten. Fehlt die Temperatur der aktiven CPU- oder GPU-Kurve, fordert der Agent für diesen Kanal 100 % an.
 
-Wenn PawnIO fehlt, klicke in der Systeminfo auf **PawnIO installieren** und wähle im Installer die signierte Standardversion. Die App prüft beim Download die SHA-256-Prüfsumme und installiert und startet danach den NZXT Ctrl Sensor Service. Bestätige die Windows-Admin-Abfragen für beide Schritte. Wenn PawnIO bereits installiert ist, kannst du bei fehlendem Dienst direkt auf **Sensor-Dienst einrichten** klicken.
+Wenn PawnIO fehlt, klappe in **Systeminfo** den Abschnitt **Sensor-Setup** auf, klicke auf **PawnIO installieren** und wähle im Installer die signierte Standardversion. Die App prüft beim Download die SHA-256-Prüfsumme und installiert und startet danach den NZXT Ctrl Sensor Service. Bestätige die Windows-Admin-Abfragen für beide Schritte. Wenn PawnIO bereits installiert ist, kannst du bei fehlendem Dienst direkt auf **Sensor-Dienst einrichten** klicken.
 
 Nach dem Release-Build kannst du den Sensor-Dienst bei installiertem PawnIO auch per Skript einrichten.
 
@@ -52,7 +53,7 @@ Bei Nvidia-Grafikkarten liefert NVML die GPU-Temperatur, den Grafiktakt und die 
 
 ## Bedienung
 
-1. Öffne **Beleuchtung**, um Farbe, Helligkeit und Ein/Aus je Kanal einzustellen. Die Sammelaktionen stehen unter **Alle Controller** oder direkt im jeweiligen Controller. Der Farbdialog zeigt, welche Kanäle die Auswahl betrifft. Mit **Neu suchen** kannst du die Geräteliste nach dem Anschließen eines Controllers aktualisieren.
+1. Öffne **Beleuchtung**, um Farbe, Helligkeit und Ein/Aus je Kanal einzustellen. Die Sammelaktionen stehen unter **Alle Controller** oder direkt im jeweiligen Controller. Der Farbdialog zeigt, welche Kanäle die Auswahl betrifft.
 2. Gib unter **Beleuchtungsprofil** einen Namen ein und klicke auf **Speichern**. Wähle ein gespeichertes Profil aus und klicke auf **Laden**, um es anzuwenden. Unter der Profilauswahl stehen das aktive Profil und der Status der aktuellen Einstellungen.
 3. Öffne für den RGB & Fan Controller V2 den Bereich **Lüfter**. Die Kanalliste zeigt Drehzahl, Ansteuerung und den gespeicherten Modus. Klicke auf eine Kanalnummer, um rechts **Manuell**, **CPU-Kurve** oder **GPU-Kurve** zu wählen. Im Kurvenmodus zeigt das Diagramm die vier eingegebenen Punkte und markiert bei verfügbaren Sensordaten die aktuelle Temperatur auf der Kurve. Übernimm den Sollwert oder die Kurve mit **Setzen**.
 

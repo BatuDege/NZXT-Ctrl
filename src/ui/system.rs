@@ -1,17 +1,145 @@
-use super::native::{self, Theme, wide};
+use super::fan::FanOverview;
+use super::native::{self, Layout, Theme, set_text, wide};
 use crate::system_info::{Details, Readings};
+use crate::tray::client::Battery;
+use std::cell::Cell;
 use std::io::{self, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub const CARDS_TOP: i32 = 98;
-const IO_TOP: i32 = 372;
+pub const OVERVIEW_BOTTOM: i32 = CARDS_TOP + 100;
+const LOAD_TOP: i32 = 210;
+pub const TRAY_PANEL: [i32; 4] = [24, 348, 876, 54];
+const DETAILS_TOP: i32 = 416;
+const HEADER_HEIGHT: i32 = 39;
 const IO_ROW: i32 = 54;
+
+pub(super) struct Sections {
+    headers: [(Layout, HWND); 3],
+    expanded: Cell<[bool; 3]>,
+    setup_layout: Layout,
+    pub install: HWND,
+}
+
+impl Sections {
+    const TITLES: [&str; 3] = ["Netzwerk", "Laufwerke", "Sensor-Setup"];
+
+    pub fn create(parent: HWND, theme: &Theme) -> io::Result<Self> {
+        let header = |title| -> io::Result<_> {
+            let mut layout = Layout::new(parent, false);
+            let button = layout.button(
+                &format!("▸  {title}"),
+                [24, 0, 876, HEADER_HEIGHT],
+                theme.normal,
+                false,
+            )?;
+            native::align_button_left(button);
+            Ok((layout, button))
+        };
+        let headers = [
+            header(Self::TITLES[0])?,
+            header(Self::TITLES[1])?,
+            header(Self::TITLES[2])?,
+        ];
+        let mut setup_layout = Layout::new(parent, true);
+        let install = setup_layout.button(
+            "PawnIO installieren",
+            [652, HEADER_HEIGHT + 22, 228, 34],
+            theme.normal,
+            false,
+        )?;
+        setup_layout.show(false);
+        Ok(Self {
+            headers,
+            expanded: Cell::new([false; 3]),
+            setup_layout,
+            install,
+        })
+    }
+
+    pub fn toggle(&self, source: HWND) -> bool {
+        let Some(index) = self
+            .headers
+            .iter()
+            .position(|(_, button)| *button == source)
+        else {
+            return false;
+        };
+        let mut expanded = self.expanded.get();
+        expanded[index] = !expanded[index];
+        self.expanded.set(expanded);
+        let marker = if expanded[index] { '▾' } else { '▸' };
+        set_text(source, &format!("{marker}  {}", Self::TITLES[index]));
+        true
+    }
+
+    pub fn show(&self, visible: bool) {
+        for (layout, _) in &self.headers {
+            layout.show(visible);
+        }
+        if !visible {
+            self.setup_layout.show(false);
+        }
+    }
+
+    pub fn setup_expanded(&self) -> bool {
+        self.expanded.get()[2]
+    }
+
+    fn geometry(&self, detail: &Details) -> ([(i32, i32); 3], i32) {
+        let heights = [
+            12 + detail.adapters.len().max(1) as i32 * IO_ROW,
+            12 + detail.volumes.len().max(1) as i32 * IO_ROW,
+            86,
+        ];
+        let mut top = DETAILS_TOP;
+        let panels = std::array::from_fn(|index| {
+            let height = if self.expanded.get()[index] {
+                heights[index]
+            } else {
+                0
+            };
+            let section = (top, height);
+            top += HEADER_HEIGHT + height + 10;
+            section
+        });
+        (panels, top - 10)
+    }
+
+    pub fn bottom(&self, detail: &Details) -> i32 {
+        self.geometry(detail).1
+    }
+
+    pub fn position(&self, detail: &Details, left: i32, scroll: i32) {
+        let (panels, _) = self.geometry(detail);
+        for ((layout, _), (top, _)) in self.headers.iter().zip(panels) {
+            layout.position(left, scroll - top);
+        }
+        self.setup_layout.position(left, scroll - panels[2].0);
+    }
+
+    pub fn paint(&self, dc: HDC, theme: &Theme, x: i32, scroll: i32, detail: &Details) {
+        let (panels, _) = self.geometry(detail);
+        for (index, (top, height)) in panels.into_iter().enumerate() {
+            if height == 0 {
+                continue;
+            }
+            let top = top + HEADER_HEIGHT - scroll;
+            native::draw_panel(dc, x + 24, top, 876, height);
+            match index {
+                0 => paint_network(dc, theme, x, top, detail),
+                1 => paint_drives(dc, theme, x, top, detail),
+                _ => paint_sensors(dc, theme, x, top, detail),
+            }
+        }
+    }
+}
 
 pub fn sensor_setup_label(details: &Details) -> Option<&'static str> {
     if details.pawnio_missing {
@@ -88,12 +216,94 @@ pub fn install_cpu_sensors() -> io::Result<Child> {
     Ok(child)
 }
 
-pub fn bottom(details: &Details) -> i32 {
-    let rows = details.adapters.len().max(details.volumes.len()).max(1) as i32;
-    IO_TOP + 52 + rows * IO_ROW
+pub fn paint_overview(
+    dc: HDC,
+    theme: &Theme,
+    x: i32,
+    scroll: i32,
+    detail: &Details,
+    fans: FanOverview,
+    battery: Option<&Battery>,
+) {
+    let hw = &detail.hardware;
+    let (fan_value, fan_note) = fans.labels();
+    let (battery_value, battery_note) = battery.map_or_else(
+        || ("—".into(), "Keine Mausdaten"),
+        |battery| {
+            (
+                format!("{} %", battery.percent),
+                if battery.charging {
+                    "Lädt"
+                } else {
+                    battery.connection.as_str()
+                },
+            )
+        },
+    );
+    let cards = [
+        (
+            "CPU-Temperatur",
+            celsius(hw.cpu_temperature).unwrap_or_else(|| "—".into()),
+            cpu_sensor_status(detail).into(),
+        ),
+        (
+            "GPU-Temperatur",
+            celsius(hw.gpu_temperature).unwrap_or_else(|| "—".into()),
+            gpu_sensor_status(detail).into(),
+        ),
+        ("Lüfterstatus", fan_value, fan_note),
+        ("Mausakku", battery_value, battery_note.into()),
+    ];
+    let top = CARDS_TOP - scroll;
+    for (index, (title, value, note)) in cards.iter().enumerate() {
+        let left = x + 24 + index as i32 * 222;
+        native::draw_panel(dc, left, top, 210, OVERVIEW_BOTTOM - CARDS_TOP);
+        text(
+            dc,
+            theme.small,
+            native::MUTED,
+            [left + 16, top + 8, 178, 21],
+            DT_LEFT,
+            title,
+        );
+        text(
+            dc,
+            theme.title,
+            native::TEXT,
+            [left + 16, top + 28, 178, 42],
+            DT_LEFT,
+            value,
+        );
+        text(
+            dc,
+            theme.small,
+            native::MUTED,
+            [left + 16, top + 71, 178, 21],
+            DT_LEFT,
+            note,
+        );
+    }
 }
 
-pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detail: &Details) {
+fn cpu_sensor_status(detail: &Details) -> &'static str {
+    if detail.hardware.cpu_temperature.is_some() {
+        "CPU-Paket"
+    } else if detail.pawnio_missing {
+        "PawnIO fehlt"
+    } else {
+        detail.cpu_sensor_note.unwrap_or("Keine Sensordaten")
+    }
+}
+
+fn gpu_sensor_status(detail: &Details) -> &'static str {
+    if detail.hardware.gpu_temperature.is_some() {
+        "GPU-Sensor"
+    } else {
+        "Keine Sensordaten"
+    }
+}
+
+pub fn paint_load(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detail: &Details) {
     let hw = &detail.hardware;
     let used = load.ram_bytes.map(|(used, _)| gib(used));
     let available = load
@@ -103,41 +313,30 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
         (
             "CPU",
             load.cpu,
-            [
-                (
-                    "Temperatur",
-                    celsius(hw.cpu_temperature).or_else(|| {
-                        if detail.pawnio_missing {
-                            Some("PawnIO fehlt".into())
-                        } else {
-                            detail.cpu_sensor_note.map(String::from)
-                        }
-                    }),
-                ),
+            &[
                 ("Ø-Takt", frequency(detail.cpu_mhz)),
                 ("Leistung", watts(hw.cpu_watts)),
-            ],
+            ][..],
         ),
         (
             "GPU",
             load.gpu,
-            [
-                ("Temperatur", celsius(hw.gpu_temperature)),
+            &[
                 ("Takt", frequency(hw.gpu_mhz)),
                 ("Leistung", watts(hw.gpu_watts)),
-            ],
+            ][..],
         ),
         (
             "RAM",
             load.ram,
-            [
+            &[
                 ("Belegt", used),
                 ("Verfügbar", available),
                 ("Cache", detail.ram_cache.map(gib)),
-            ],
+            ][..],
         ),
     ];
-    let y = CARDS_TOP - scroll;
+    let y = LOAD_TOP - scroll;
     for (index, (name, value, rows)) in cards.iter().enumerate() {
         let left = x + 24 + index as i32 * 296;
         native::draw_panel(dc, left, y, 284, 126);
@@ -150,8 +349,9 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
             name,
         );
         ring(dc, theme, left + 59, y + 76, *value);
+        let first = if rows.len() == 2 { 43 } else { 29 };
         for (row, (label, value)) in rows.iter().enumerate() {
-            let top = y + 29 + row as i32 * 29;
+            let top = y + first + row as i32 * 29;
             text(
                 dc,
                 theme.small,
@@ -170,94 +370,124 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
             );
         }
     }
+}
 
-    let top = IO_TOP - scroll;
-    let height = bottom(detail) - IO_TOP;
-    for (left, title) in [(x + 24, "Netzwerk"), (x + 468, "Laufwerke")] {
-        native::draw_panel(dc, left, top, 432, height);
-        text(
-            dc,
-            theme.heading,
-            native::TEXT,
-            [left + 20, top + 12, 392, 27],
-            DT_LEFT,
-            title,
-        );
-    }
+fn paint_network(dc: HDC, theme: &Theme, x: i32, top: i32, detail: &Details) {
     if detail.adapters.is_empty() {
         text(
             dc,
-            theme.small,
+            theme.normal,
             native::MUTED,
-            [x + 44, top + 48, 392, 22],
+            [x + 44, top + 16, 836, 30],
             DT_LEFT,
             "Kein aktiver Netzwerkadapter",
         );
     }
     for (i, adapter) in detail.adapters.iter().enumerate() {
-        let y = top + 43 + i as i32 * IO_ROW;
+        let y = top + 6 + i as i32 * IO_ROW;
         let (download, upload) = adapter
             .rate
             .map(|(rx, tx)| (rate(rx), rate(tx)))
             .unwrap_or_else(|| ("—".into(), "—".into()));
-        native::draw_divider(dc, x + 44, y, 392);
+        if i > 0 {
+            native::draw_divider(dc, x + 44, y, 836);
+        }
         text(
             dc,
             theme.normal,
             native::TEXT,
-            [x + 44, y + 4, 392, 22],
+            [x + 44, y + 4, 836, 22],
             DT_LEFT,
             &adapter.name,
         );
-        let values = format!("{}   ·   ↓ {download}   ↑ {upload}", adapter.address);
         text(
             dc,
             theme.small,
             native::MUTED,
-            [x + 44, y + 27, 392, 22],
+            [x + 44, y + 27, 836, 22],
             DT_LEFT,
-            &values,
+            &format!("{}   ·   ↓ {download}   ↑ {upload}", adapter.address),
         );
     }
+}
+
+fn paint_drives(dc: HDC, theme: &Theme, x: i32, top: i32, detail: &Details) {
     if detail.volumes.is_empty() {
         text(
             dc,
-            theme.small,
+            theme.normal,
             native::MUTED,
-            [x + 488, top + 48, 392, 22],
+            [x + 44, top + 16, 836, 30],
             DT_LEFT,
             "Keine lokalen Laufwerke",
         );
     }
     for (i, volume) in detail.volumes.iter().enumerate() {
-        let y = top + 43 + i as i32 * IO_ROW;
-        let used = volume.total - volume.free;
+        let y = top + 6 + i as i32 * IO_ROW;
+        let used = volume.total.saturating_sub(volume.free);
         let name = match volume.solid_state {
             Some(true) => format!("{}:  ·  SSD", volume.letter),
             Some(false) => format!("{}:  ·  HDD", volume.letter),
             None => format!("{}:", volume.letter),
         };
-        native::draw_divider(dc, x + 488, y, 392);
+        if i > 0 {
+            native::draw_divider(dc, x + 44, y, 836);
+        }
         text(
             dc,
             theme.normal,
             native::TEXT,
-            [x + 488, y + 4, 70, 22],
+            [x + 44, y + 4, 98, 22],
             DT_LEFT,
             &name,
         );
-        let values = format!("{} belegt   ·   {} frei", gib(used), gib(volume.free));
         text(
             dc,
             theme.small,
             native::MUTED,
-            [x + 564, y + 4, 316, 22],
+            [x + 148, y + 4, 732, 22],
             DT_RIGHT,
-            &values,
+            &format!("{} belegt   ·   {} frei", gib(used), gib(volume.free)),
         );
-        let width = (392.0 * used as f64 / volume.total as f64).round() as i32;
-        bar(dc, x + 488, y + 34, 392, native::BORDER);
-        bar(dc, x + 488, y + 34, width, native::ACCENT);
+        let width = if volume.total == 0 {
+            0
+        } else {
+            (836.0 * used as f64 / volume.total as f64).round() as i32
+        };
+        bar(dc, x + 44, y + 34, 836, native::BORDER);
+        bar(dc, x + 44, y + 34, width, native::ACCENT);
+    }
+}
+
+fn paint_sensors(dc: HDC, theme: &Theme, x: i32, top: i32, detail: &Details) {
+    let cpu = if detail.hardware.cpu_temperature.is_some() {
+        "Temperatursensor verfügbar"
+    } else {
+        cpu_sensor_status(detail)
+    };
+    let gpu = if detail.hardware.gpu_temperature.is_some() {
+        "Temperatursensor verfügbar"
+    } else {
+        gpu_sensor_status(detail)
+    };
+    for (index, (sensor, status)) in [("CPU", cpu), ("GPU", gpu)].into_iter().enumerate() {
+        let y = top + 12 + index as i32 * 29;
+        text(
+            dc,
+            theme.normal,
+            native::TEXT,
+            [x + 44, y, 56, 24],
+            DT_LEFT,
+            sensor,
+        );
+        text(
+            dc,
+            theme.small,
+            native::MUTED,
+            [x + 100, y, 526, 24],
+            DT_LEFT,
+            status,
+        );
     }
 }
 
@@ -363,5 +593,53 @@ fn rate(bytes_per_second: f64) -> String {
         format!("{:.1} MB/s", bytes_per_second / 1_000_000.0).replace('.', ",")
     } else {
         format!("{:.0} kB/s", bytes_per_second / 1000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::null;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    use windows_sys::core::w;
+
+    #[test]
+    fn opening_details_moves_following_headers_and_closing_reclaims_space() {
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                920,
+                600,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let theme = Theme::new();
+        let sections = Sections::create(parent, &theme).unwrap();
+        let detail = Details::default();
+        let (collapsed, collapsed_bottom) = sections.geometry(&detail);
+        assert!(collapsed.iter().all(|(_, height)| *height == 0));
+        let network = sections.headers[0].1;
+        assert!(sections.toggle(network));
+        assert!(sections.toggle(sections.headers[2].1));
+        let (expanded, expanded_bottom) = sections.geometry(&detail);
+        assert_eq!(expanded[1].0 - collapsed[1].0, expanded[0].1);
+        assert_eq!(
+            expanded_bottom - collapsed_bottom,
+            expanded[0].1 + expanded[2].1
+        );
+        assert!(sections.setup_expanded());
+        sections.toggle(network);
+        assert_eq!(sections.bottom(&detail), collapsed_bottom + expanded[2].1);
+        unsafe { DestroyWindow(parent) };
     }
 }

@@ -411,6 +411,84 @@ struct FanResult {
     status: io::Result<[FanStatus; FAN_CHANNELS as usize]>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FanOverview {
+    Absent,
+    Pending,
+    Unavailable {
+        busy: bool,
+    },
+    Measured {
+        spinning: usize,
+        available: usize,
+        total: usize,
+        max_rpm: u16,
+    },
+}
+
+impl FanOverview {
+    pub fn labels(self) -> (String, String) {
+        match self {
+            Self::Absent => ("—".into(), "Kein Lüftercontroller".into()),
+            Self::Pending => ("—".into(), "Drehzahl wird gelesen …".into()),
+            Self::Unavailable { busy } => (
+                "—".into(),
+                if busy {
+                    "USB belegt"
+                } else {
+                    "Keine Drehzahldaten"
+                }
+                .into(),
+            ),
+            Self::Measured {
+                spinning,
+                available,
+                total,
+                max_rpm,
+            } => (
+                format!("{spinning} / {available}"),
+                if available == total {
+                    format!("Drehen · max. {max_rpm} U/min")
+                } else {
+                    format!("Drehen · {available} von {total} lesbar")
+                },
+            ),
+        }
+    }
+
+    fn from_results(results: &[FanResult]) -> Self {
+        let total = results.len() * usize::from(FAN_CHANNELS);
+        let mut available = 0;
+        let mut spinning = 0;
+        let mut max_rpm = 0;
+        for status in results
+            .iter()
+            .filter_map(|result| result.status.as_ref().ok())
+            .flatten()
+        {
+            available += 1;
+            spinning += usize::from(status.rpm > 0);
+            max_rpm = max_rpm.max(status.rpm);
+        }
+        if available > 0 {
+            Self::Measured {
+                spinning,
+                available,
+                total,
+                max_rpm,
+            }
+        } else {
+            let busy = results.iter().any(|result| {
+                result
+                    .status
+                    .as_ref()
+                    .is_err_and(|e| e.raw_os_error() == Some(32))
+            });
+            Self::Unavailable { busy }
+        }
+    }
+}
+
 pub(super) struct FanPoll {
     receiver: Receiver<Vec<FanResult>>,
     stale: bool,
@@ -530,7 +608,13 @@ impl Window {
         let mut pending = self.fan_poll.borrow_mut();
         if let Some(poll) = pending.as_ref() {
             match poll.receiver.try_recv() {
-                Ok(results) if !poll.stale => self.show_fan_results(results),
+                Ok(results) if !poll.stale => {
+                    self.set_fan_overview(parent, FanOverview::from_results(&results));
+                    self.show_fan_results(results);
+                }
+                Err(TryRecvError::Disconnected) if !poll.stale => {
+                    self.set_fan_overview(parent, FanOverview::Unavailable { busy: false });
+                }
                 Ok(_) | Err(TryRecvError::Disconnected) => {}
                 Err(TryRecvError::Empty) => return,
             }
@@ -540,10 +624,12 @@ impl Window {
         if now < self.next_fan_poll.get() {
             return;
         }
-        if self.tab.get() != Tab::Fans {
+        if !matches!(self.tab.get(), Tab::Fans | Tab::System) {
             return;
         }
-        self.refresh_fan_editor(parent);
+        if self.tab.get() == Tab::Fans {
+            self.refresh_fan_editor(parent);
+        }
         let jobs: Vec<_> = self
             .groups
             .borrow()
@@ -572,7 +658,16 @@ impl Window {
                 stale: false,
             });
         } else {
-            self.status("Lüftersteuerung konnte nicht gestartet werden.");
+            self.set_fan_overview(parent, FanOverview::Unavailable { busy: false });
+            if self.tab.get() == Tab::Fans {
+                self.status("Lüftermessung konnte nicht gestartet werden.");
+            }
+        }
+    }
+
+    fn set_fan_overview(&self, parent: HWND, overview: FanOverview) {
+        if self.fan_overview.replace(overview) != overview {
+            self.invalidate_system_overview(parent);
         }
     }
 
@@ -600,6 +695,27 @@ mod tests {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::core::w;
+
+    #[test]
+    fn fan_overview_counts_only_channels_with_measured_rpm() {
+        let results = [
+            FanResult {
+                id: "readable".into(),
+                status: Ok([0, 850, 1200].map(|rpm| FanStatus { rpm, duty: 40 })),
+            },
+            FanResult {
+                id: "busy".into(),
+                status: Err(io::Error::from_raw_os_error(32)),
+            },
+        ];
+        let (value, note) = FanOverview::from_results(&results).labels();
+        assert_eq!(value, "2 / 3");
+        assert!(note.contains("3 von 6 lesbar"));
+        assert_eq!(
+            FanOverview::from_results(&results[1..]).labels().1,
+            "USB belegt"
+        );
+    }
 
     #[test]
     fn shared_editor_keeps_unsaved_inputs_with_their_channel() {

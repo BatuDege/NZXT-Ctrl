@@ -32,6 +32,7 @@ const IN_PANEL: isize = 1 << 26;
 const ACCENT_LABEL: isize = 1 << 27;
 const POWER: isize = 1 << 28;
 const POWER_ON: isize = 1 << 29;
+const LEFT_ALIGNED: isize = 1 << 30;
 const SS_NOPREFIX: u32 = 0x80;
 
 pub struct Theme {
@@ -386,6 +387,10 @@ pub fn mark_accent(control: HWND) {
     add_tag(control, ACCENT_LABEL);
 }
 
+pub fn align_button_left(control: HWND) {
+    add_tag(control, LEFT_ALIGNED);
+}
+
 pub fn set_primary(control: HWND, primary: bool) {
     unsafe {
         let tag = GetWindowLongPtrW(control, GWLP_USERDATA);
@@ -466,6 +471,9 @@ pub fn draw_button(theme: &Theme, item: &DRAWITEMSTRUCT) {
         let ink = if on { ACCENT } else { MUTED };
         rounded(item.hDC, &dot, if on { ink } else { fill }, ink, 8);
         rect.left = left + 15;
+        flags = DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX;
+    } else if tag & LEFT_ALIGNED != 0 {
+        rect.left += 20;
         flags = DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX;
     }
     let text = wide(&get_text(item.hwndItem));

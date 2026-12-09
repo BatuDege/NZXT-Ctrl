@@ -223,6 +223,9 @@ impl eframe::App for BatteryApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     self.set_visible(ctx, true);
                 }
+                Ok(b'r') => {
+                    let _ = self.commands.send(MonitorCommand::Refresh);
+                }
                 Ok(b'1') => {
                     if let Err(error) = self.show_tray() {
                         self.last_error = Some((

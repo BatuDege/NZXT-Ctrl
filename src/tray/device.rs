@@ -148,8 +148,12 @@ pub fn start_monitor(
             match commands.recv_timeout(delay) {
                 Ok(command) => {
                     for command in std::iter::once(command).chain(commands.try_iter()) {
-                        if let MonitorCommand::SetInterval(new_interval) = command {
-                            interval = new_interval;
+                        match command {
+                            MonitorCommand::Refresh => {
+                                active = None;
+                                retry_delay = INITIAL_RETRY_DELAY;
+                            }
+                            MonitorCommand::SetInterval(new_interval) => interval = new_interval,
                         }
                     }
                 }

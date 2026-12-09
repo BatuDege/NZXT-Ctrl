@@ -70,6 +70,10 @@ impl BatteryMonitor {
         self.input.write_all(b"o")
     }
 
+    pub fn refresh(&mut self) -> io::Result<()> {
+        self.input.write_all(b"r")
+    }
+
     pub fn toggle_tray(&mut self) -> io::Result<()> {
         let visible = !self.tray_visible;
         self.input.write_all(if visible { b"1" } else { b"0" })?;

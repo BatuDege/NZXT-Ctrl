@@ -8,9 +8,10 @@ use crate::hid::{Controller, controllers};
 use crate::lighting::Color;
 use crate::profiles::{ChannelSettings, Profiles, Setting};
 use crate::system_info::{Details, Monitor, READINGS_READY, Readings};
-use fan::{FanEditor, FanPoll, FanRow};
+use fan::{FanEditor, FanOverview, FanPoll, FanRow};
 use native::{Layout, Theme, WIDTH, get_text, set_text, wide};
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::process::Child;
@@ -38,11 +39,10 @@ const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 118];
 const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 118];
 const DEVICES_TOP: i32 = 270;
 const SIDEBAR_WIDTH: i32 = 176;
-const FAN_AGENT_PANEL: [i32; 4] = [24, 98, 876, 50];
-const FAN_TOP: i32 = 164;
+const FAN_AGENT_PANEL: [i32; 4] = [24, 98, 876, 76];
+const FAN_TOP: i32 = 190;
 const EMPTY_HEIGHT: i32 = 96;
 const CARD_WIDTH: i32 = 876;
-const SYSTEM_PANEL: [i32; 4] = [24, 236, CARD_WIDTH, 124];
 const MOUSE_PANEL: [i32; 4] = [24, 98, CARD_WIDTH, 268];
 
 struct Row {
@@ -299,6 +299,7 @@ struct Toolbar {
     layout: Layout,
     lighting_layout: Layout,
     system_layout: Layout,
+    system_sections: system::Sections,
     mouse_layout: Layout,
     fan_controls: Layout,
     fan_editor: FanEditor,
@@ -310,11 +311,11 @@ struct Toolbar {
     mouse_status: HWND,
     mouse_values: [HWND; 4],
     battery_details: HWND,
-    sensor_install: HWND,
     system_toggle: HWND,
     battery_toggle: HWND,
     fan_agent_toggle: HWND,
     fan_agent_status: HWND,
+    fan_agent_autostart: HWND,
     fan_empty: HWND,
     title: HWND,
     profile: HWND,
@@ -326,6 +327,8 @@ struct Toolbar {
     save: HWND,
     status: HWND,
     scan: HWND,
+    controller_status: HWND,
+    mouse_connection: HWND,
     color: HWND,
     off: HWND,
     empty_title: HWND,
@@ -371,23 +374,21 @@ impl Toolbar {
             theme.normal,
             false,
         )?;
-        let tray = system_layout.label("Taskleiste", [44, 250, 180, 20], theme.small)?;
-        let resources =
-            system_layout.label("CPU, GPU und RAM", [44, 290, 185, 22], theme.normal)?;
+        system_layout.label(
+            "CPU, GPU und RAM in der Taskleiste",
+            [44, system::TRAY_PANEL[1] + 16, 600, 22],
+            theme.normal,
+        )?;
         let battery_caption = mouse_layout.label(
             "Mausakku in der Taskleiste",
             [570, 189, 200, 22],
             theme.normal,
         )?;
-        for caption in [tray, resources, battery_caption] {
-            native::mark_panel(caption);
-        }
-        let system_toggle =
-            system_layout.button("Aus", [780, 283, 100, 34], theme.normal, false)?;
-        let sensor_install = system_layout.button(
-            "PawnIO installieren",
-            [128, 103, 164, 25],
-            theme.small,
+        native::mark_panel(battery_caption);
+        let system_toggle = system_layout.button(
+            "Aus",
+            [780, system::TRAY_PANEL[1] + 10, 100, 34],
+            theme.normal,
             false,
         )?;
         let battery_toggle =
@@ -395,11 +396,13 @@ impl Toolbar {
         native::update_power(system_toggle, false);
         native::update_power(battery_toggle, false);
         native::mark_accent(brand);
-        let title = layout.label("Beleuchtung", [24, 20, 530, 48], theme.title)?;
-        fan_controls.label("Lüfter-Agent", [44, 113, 140, 22], theme.normal)?;
-        let fan_agent_status = fan_controls.label("", [184, 114, 570, 22], theme.small)?;
+        let title = layout.label("Beleuchtung", [24, 20, 420, 48], theme.title)?;
+        fan_controls.label("Lüfter-Agent", [44, 108, 244, 27], theme.heading)?;
+        let fan_agent_status = fan_controls.label("", [44, 140, 230, 22], theme.small)?;
+        let fan_agent_autostart = fan_controls.label("", [290, 140, 290, 22], theme.small)?;
+        fan_controls.label("Hintergrundbetrieb", [618, 125, 152, 22], theme.normal)?;
         let fan_agent_toggle =
-            fan_controls.button("Aus", [780, 106, 100, 34], theme.normal, false)?;
+            fan_controls.button("Aus", [780, 118, 100, 34], theme.normal, false)?;
         native::update_power(fan_agent_toggle, false);
         let fan_empty = layout.label(
             "Kein unterstützter Lüftercontroller verfügbar.",
@@ -408,6 +411,13 @@ impl Toolbar {
         )?;
         native::mark_panel(fan_empty);
         let scan = layout.button("Neu suchen", [768, 25, 132, 36], theme.normal, false)?;
+        let controller_status = layout.label(
+            "Controllerstatus unbekannt",
+            [482, 24, 270, 20],
+            theme.normal,
+        )?;
+        let mouse_connection =
+            layout.label("Maus noch nicht geprüft", [482, 45, 270, 20], theme.small)?;
         let label = lighting_layout.label("Beleuchtungsprofil", [44, 109, 360, 20], theme.small)?;
         let profile = lighting_layout.profile_box([44, 139, 255, 230], theme.normal)?;
         let load = lighting_layout.button("Laden", [309, 134, 83, 34], theme.normal, false)?;
@@ -451,6 +461,7 @@ impl Toolbar {
             layout,
             lighting_layout,
             system_layout,
+            system_sections: system::Sections::create(parent, theme)?,
             mouse_layout,
             fan_controls,
             fan_editor: FanEditor::create(parent, theme)?,
@@ -462,11 +473,11 @@ impl Toolbar {
             mouse_status,
             mouse_values,
             battery_details,
-            sensor_install,
             system_toggle,
             battery_toggle,
             fan_agent_toggle,
             fan_agent_status,
+            fan_agent_autostart,
             fan_empty,
             title,
             profile,
@@ -478,6 +489,8 @@ impl Toolbar {
             save,
             status,
             scan,
+            controller_status,
+            mouse_connection,
             color,
             off,
             empty_title,
@@ -485,7 +498,15 @@ impl Toolbar {
         })
     }
 
-    fn show_devices(&self, count: usize, ports: usize) {
+    fn show_devices(&self, count: usize, ports: usize, lighting: bool) {
+        let controllers = match count {
+            0 => "Keine NZXT-Controller gefunden".into(),
+            1 => "1 NZXT-Controller verbunden".into(),
+            _ => format!("{count} NZXT-Controller verbunden"),
+        };
+        if get_text(self.controller_status) != controllers {
+            set_text(self.controller_status, &controllers);
+        }
         set_text(self.rgb_devices, &format!("Controller ({count})"));
         let scope = match ports {
             0 => "Keine RGB-Kanäle verfügbar".to_owned(),
@@ -495,7 +516,11 @@ impl Toolbar {
         unsafe {
             EnableWindow(self.color, (ports > 0).into());
             EnableWindow(self.off, (ports > 0).into());
-            let show = if count == 0 { SW_SHOWNA } else { SW_HIDE };
+            let show = if lighting && count == 0 {
+                SW_SHOWNA
+            } else {
+                SW_HIDE
+            };
             ShowWindow(self.empty_title, show);
             ShowWindow(self.empty_hint, show);
         }
@@ -539,6 +564,7 @@ struct Window {
     battery_monitor: RefCell<Option<battery_tray::BatteryMonitor>>,
     battery: RefCell<Option<battery_tray::Battery>>,
     fan_poll: RefCell<Option<FanPoll>>,
+    fan_overview: Cell<FanOverview>,
     next_fan_poll: Cell<Instant>,
     theme: Theme,
     profiles: RefCell<Profiles>,
@@ -582,6 +608,7 @@ impl Window {
             battery_monitor: RefCell::new(None),
             battery: RefCell::new(None),
             fan_poll: RefCell::new(None),
+            fan_overview: Cell::new(FanOverview::Absent),
             next_fan_poll: Cell::new(Instant::now()),
             theme: Theme::new(),
             profiles: RefCell::new(profiles),
@@ -605,9 +632,20 @@ impl Window {
         let mut draft = self.draft.borrow_mut();
         let mut groups = self.groups.borrow_mut();
         let editor = self.toolbar.get().map(|toolbar| &toolbar.fan_editor);
+        let mut pending_brightness = HashMap::new();
         for group in groups.iter() {
             for row in &group.rows {
-                draft.insert(row.key.clone(), row.setting()?);
+                match row.setting() {
+                    Ok(setting) => {
+                        draft.insert(row.key.clone(), setting);
+                    }
+                    Err(_) => {
+                        let setting = draft.entry(row.key.clone()).or_default();
+                        setting.color = row.color.get();
+                        setting.on = row.on.get();
+                        pending_brightness.insert(row.key.clone(), get_text(row.brightness));
+                    }
+                }
             }
         }
         let selected_key = editor.and_then(|editor| {
@@ -632,12 +670,23 @@ impl Window {
         let profiles = self.profiles.borrow();
         for device in devices {
             let group = Group::create(parent, &self.theme, device, y, fan_y, &profiles, &draft)?;
+            for row in &group.rows {
+                if let Some(value) = pending_brightness.remove(&row.key) {
+                    set_text(row.brightness, &value);
+                }
+            }
             y += group.height + 16;
             if group.fan_height > 0 {
                 fan_y += group.fan_height + 16;
             }
             groups.push(group);
         }
+        self.fan_overview
+            .set(if groups.iter().any(|group| !group.fans.is_empty()) {
+                FanOverview::Pending
+            } else {
+                FanOverview::Absent
+            });
         if let Some(editor) = editor {
             let rows = groups
                 .iter()
@@ -691,19 +740,19 @@ impl Window {
             native::set_primary(toolbar.mouse, mouse);
             toolbar.lighting_layout.show(lighting);
             toolbar.system_layout.show(system);
-            unsafe { ShowWindow(toolbar.sensor_install, SW_HIDE) };
+            toolbar.system_sections.show(system);
             toolbar.mouse_layout.show(mouse);
             toolbar.fan_controls.show(fans);
             toolbar.fan_editor.show(fans && last_fan.is_some());
+            toolbar.show_devices(
+                groups.len(),
+                groups.iter().map(|g| g.rows.len()).sum(),
+                lighting,
+            );
             if lighting {
-                toolbar.show_devices(groups.len(), groups.iter().map(|g| g.rows.len()).sum());
                 self.refresh_lighting_profile(toolbar);
             }
             unsafe {
-                ShowWindow(
-                    toolbar.scan,
-                    if system || mouse { SW_HIDE } else { SW_SHOWNA },
-                );
                 ShowWindow(
                     toolbar.fan_empty,
                     if fans && last_fan.is_none() {
@@ -715,7 +764,9 @@ impl Window {
             }
         }
         let bottom = if system {
-            system::bottom(&self.details.borrow())
+            self.toolbar.get().map_or(0, |toolbar| {
+                toolbar.system_sections.bottom(&self.details.borrow())
+            })
         } else if mouse {
             MOUSE_PANEL[1] + MOUSE_PANEL[3]
         } else if fans {
@@ -743,8 +794,11 @@ impl Window {
     fn sync_fans(&self, parent: HWND) {
         if self.tab.get() == Tab::Fans {
             self.update_fan_agent_controls();
+            self.update_fan_autostart_status();
+        }
+        if matches!(self.tab.get(), Tab::Fans | Tab::System) {
             if unsafe { SetTimer(parent, FAN_TIMER_ID, FAN_TIMER_TICK_MS, None) } == 0 {
-                self.status("Automatische Lüftersteuerung konnte nicht gestartet werden.");
+                self.status("Lüftermessung konnte nicht gestartet werden.");
             } else {
                 self.next_fan_poll.set(Instant::now());
                 self.poll_fans(parent);
@@ -761,12 +815,9 @@ impl Window {
         let enabled = self.profiles.borrow().fan_agent_enabled();
         let running = crate::fan_agent::is_running();
         let text = match (enabled, running) {
-            (true, true) => "Läuft im Hintergrund",
-            (true, false) => {
-                "Startet bei der Anmeldung oder beim Speichern einer Lüftereinstellung"
-            }
-            (false, true) => "Wird beendet …",
-            (false, false) => "Die zuletzt gesetzten Lüfterwerte bleiben aktiv.",
+            (true, true) => "Status · Läuft",
+            (false, true) => "Status · Wird beendet …",
+            (_, false) => "Status · Läuft nicht",
         };
         if get_text(toolbar.fan_agent_status) != text {
             set_text(toolbar.fan_agent_status, text);
@@ -776,6 +827,17 @@ impl Window {
             native::update_power(toolbar.fan_agent_toggle, enabled);
         }
         unsafe { EnableWindow(toolbar.fan_agent_toggle, (enabled || !running).into()) };
+    }
+
+    fn update_fan_autostart_status(&self) {
+        if let Some(toolbar) = self.toolbar.get() {
+            let status = match crate::fan_agent::has_startup_entry() {
+                Ok(true) => "Windows-Autostart · Eintrag vorhanden",
+                Ok(false) => "Windows-Autostart · Aus",
+                Err(_) => "Windows-Autostart · Unbekannt",
+            };
+            set_text(toolbar.fan_agent_autostart, status);
+        }
     }
 
     fn sync_monitor(&self, parent: HWND) -> io::Result<()> {
@@ -809,19 +871,41 @@ impl Window {
             self.refresh_fan_editor(parent);
         }
         if self.tab.get() == Tab::System {
-            self.update_sensor_install(parent);
-            let height = system::bottom(&self.details.borrow()) + 24;
-            if self.height.replace(height) != height {
-                self.position(parent, self.scroll.get());
-            } else {
-                let area = RECT {
-                    left: self.left.get() + 24,
-                    top: system::CARDS_TOP - self.scroll.get(),
-                    right: self.left.get() + WIDTH,
-                    bottom: height - self.scroll.get(),
-                };
-                unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(parent, &area, 0) };
-            }
+            self.refresh_system_view(parent);
+        }
+    }
+
+    fn refresh_system_view(&self, parent: HWND) {
+        let Some(toolbar) = self.toolbar.get() else {
+            return;
+        };
+        let height = toolbar.system_sections.bottom(&self.details.borrow()) + 24;
+        if self.height.replace(height) != height {
+            self.position(parent, self.scroll.get());
+        } else {
+            toolbar.system_sections.position(
+                &self.details.borrow(),
+                self.left.get(),
+                self.scroll.get(),
+            );
+            self.invalidate_system_area(parent, height);
+        }
+        self.update_sensor_install(parent);
+    }
+
+    fn invalidate_system_area(&self, parent: HWND, bottom: i32) {
+        let area = RECT {
+            left: self.left.get() + 24,
+            top: system::CARDS_TOP - self.scroll.get(),
+            right: self.left.get() + WIDTH,
+            bottom: bottom - self.scroll.get(),
+        };
+        unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(parent, &area, 0) };
+    }
+
+    fn invalidate_system_overview(&self, parent: HWND) {
+        if self.tab.get() == Tab::System {
+            self.invalidate_system_area(parent, system::OVERVIEW_BOTTOM);
         }
     }
 
@@ -846,17 +930,18 @@ impl Window {
         let installing = setup.is_some();
         drop(setup);
         let label = system::sensor_setup_label(&self.details.borrow());
+        let install = toolbar.system_sections.install;
         if !installing
             && let Some(label) = label
-            && get_text(toolbar.sensor_install) != label
+            && get_text(install) != label
         {
-            set_text(toolbar.sensor_install, label);
+            set_text(install, label);
         }
         unsafe {
-            EnableWindow(toolbar.sensor_install, (!installing).into());
+            EnableWindow(install, (!installing).into());
             ShowWindow(
-                toolbar.sensor_install,
-                if label.is_some() || installing {
+                install,
+                if toolbar.system_sections.setup_expanded() && (label.is_some() || installing) {
                     SW_SHOWNA
                 } else {
                     SW_HIDE
@@ -889,7 +974,34 @@ impl Window {
         action(monitor.as_mut().expect("started battery monitor"))
     }
 
-    fn update_battery(&self) {
+    fn search_mouse(&self, parent: HWND) -> io::Result<()> {
+        let already_running = self.battery_monitor.borrow().is_some();
+        let result = if already_running {
+            self.with_battery_monitor(parent, battery_tray::BatteryMonitor::refresh)
+        } else {
+            self.with_battery_monitor(parent, |_| Ok(()))
+        };
+        if result.is_err() {
+            self.battery.borrow_mut().take();
+            self.set_mouse_connection("Mausabfrage nicht verfügbar");
+            self.update_mouse("Keine Mausdaten verfügbar");
+            self.invalidate_system_overview(parent);
+        } else if self.battery.borrow().is_none() {
+            self.set_mouse_connection("Suche nach Maus …");
+            self.update_mouse("Suche nach Maus …");
+        }
+        result
+    }
+
+    fn set_mouse_connection(&self, status: &str) {
+        if let Some(toolbar) = self.toolbar.get()
+            && get_text(toolbar.mouse_connection) != status
+        {
+            set_text(toolbar.mouse_connection, status);
+        }
+    }
+
+    fn update_battery(&self, parent: HWND) {
         let mut slot = self.battery_monitor.borrow_mut();
         let Some(monitor) = slot.as_ref() else { return };
         loop {
@@ -906,7 +1018,16 @@ impl Window {
                 }
             }
         }
+        let connection = if self.battery.borrow().is_some() {
+            "Maus verbunden"
+        } else if slot.is_some() {
+            "Keine unterstützte Maus gefunden"
+        } else {
+            "Mausabfrage nicht verfügbar"
+        };
+        self.set_mouse_connection(connection);
         self.update_mouse("Keine Mausdaten verfügbar");
+        self.invalidate_system_overview(parent);
     }
 
     fn update_mouse(&self, unavailable: &str) {
@@ -1227,15 +1348,19 @@ impl Window {
             return Ok(());
         }
         if notification == BN_CLICKED as usize {
-            if source == toolbar.sensor_install {
+            if self.tab.get() == Tab::System && toolbar.system_sections.toggle(source) {
+                self.refresh_system_view(parent);
+                return Ok(());
+            }
+            if source == toolbar.system_sections.install {
                 if self.sensor_setup.borrow().is_none()
                     && system::sensor_setup_label(&self.details.borrow()).is_some()
                 {
                     match system::install_cpu_sensors() {
                         Ok(setup) => {
                             *self.sensor_setup.borrow_mut() = Some(setup);
-                            set_text(toolbar.sensor_install, "Installation läuft …");
-                            unsafe { EnableWindow(toolbar.sensor_install, 0) };
+                            set_text(source, "Installation läuft …");
+                            unsafe { EnableWindow(source, 0) };
                         }
                         Err(error) => {
                             let message = format!(
@@ -1269,13 +1394,16 @@ impl Window {
                     Ok(())
                 };
                 self.update_fan_agent_controls();
+                self.update_fan_autostart_status();
                 return result.and(startup);
             }
             if source == toolbar.battery_details {
                 return self.with_battery_monitor(parent, battery_tray::BatteryMonitor::open);
             }
             if source == toolbar.scan {
-                return self.refresh(parent);
+                let controllers = self.refresh(parent);
+                let mouse = self.search_mouse(parent);
+                return controllers.and(mouse);
             }
             if source == toolbar.lighting
                 || source == toolbar.fans
@@ -1300,14 +1428,10 @@ impl Window {
                     };
                     self.update_view(parent, scroll);
                 }
-                if tab == Tab::Mouse && self.battery_monitor.borrow().is_none() {
-                    let result = self.with_battery_monitor(parent, |_| Ok(()));
-                    self.update_mouse(if result.is_ok() {
-                        "Suche nach Maus …"
-                    } else {
-                        "Keine Mausdaten verfügbar"
-                    });
-                    return result;
+                if matches!(tab, Tab::Mouse | Tab::System)
+                    && self.battery_monitor.borrow().is_none()
+                {
+                    return self.search_mouse(parent);
                 }
                 return Ok(());
             }
@@ -1464,6 +1588,11 @@ impl Window {
             toolbar
                 .system_layout
                 .position(self.left.get(), self.scroll.get());
+            toolbar.system_sections.position(
+                &self.details.borrow(),
+                self.left.get(),
+                self.scroll.get(),
+            );
             toolbar
                 .mouse_layout
                 .position(self.left.get(), self.scroll.get());
@@ -1503,16 +1632,24 @@ impl Window {
             return;
         }
         if self.tab.get() == Tab::System {
-            system::paint(
+            let detail = self.details.borrow();
+            system::paint_overview(
                 dc,
                 &self.theme,
                 x,
                 scroll,
-                &self.readings.borrow(),
-                &self.details.borrow(),
+                &detail,
+                self.fan_overview.get(),
+                self.battery.borrow().as_ref(),
             );
-            let [left, top, width, height] = SYSTEM_PANEL;
+            system::paint_load(dc, &self.theme, x, scroll, &self.readings.borrow(), &detail);
+            let [left, top, width, height] = system::TRAY_PANEL;
             native::draw_panel(dc, x + left, top - scroll, width, height);
+            if let Some(toolbar) = self.toolbar.get() {
+                toolbar
+                    .system_sections
+                    .paint(dc, &self.theme, x, scroll, &detail);
+            }
             unsafe { EndPaint(window, &paint) };
             return;
         }
@@ -1702,6 +1839,7 @@ unsafe extern "system" fn window_proc(
                     if let Err(error) = state.refresh(window) {
                         state.status(&error.to_string());
                     }
+                    let _ = state.search_mouse(window);
                     if let Some(path) = state.path.as_deref() {
                         let startup = Profiles::configure_fan_agent(path, None).and_then(
                             |(profiles, startup)| {
@@ -1732,7 +1870,9 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 WM_TIMER if wparam == FAN_TIMER_ID => {
-                    state.update_fan_agent_controls();
+                    if state.tab.get() == Tab::Fans {
+                        state.update_fan_agent_controls();
+                    }
                     state.poll_fans(window);
                     return 0;
                 }
@@ -1741,7 +1881,7 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 battery_tray::BATTERY_UPDATE => {
-                    state.update_battery();
+                    state.update_battery(window);
                     return 0;
                 }
                 FAN_AGENT_PREFERENCE_CHANGED => {
@@ -1752,6 +1892,7 @@ unsafe extern "system" fn window_proc(
                                     profiles.fan_agent_enabled;
                                 if state.tab.get() == Tab::Fans {
                                     state.update_fan_agent_controls();
+                                    state.update_fan_autostart_status();
                                 }
                             }
                             Err(error) => state.status(&error.to_string()),
