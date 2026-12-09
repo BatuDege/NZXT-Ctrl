@@ -35,6 +35,7 @@ pub struct Details {
     pub hardware: Hardware,
     pub hardware_sampled: Option<Instant>,
     pub cpu_sensor_note: Option<&'static str>,
+    pub pawnio_missing: bool,
     pub cpu_mhz: Option<u32>,
     pub ram_cache: Option<u64>,
     pub adapters: Vec<resources::Adapter>,
@@ -63,6 +64,7 @@ impl Monitor {
             let mut hardware = Hardware::default();
             let mut hardware_sampled = None;
             let mut cpu_sensor_note = None;
+            let mut pawnio_missing = false;
             let nvidia = Nvidia::open();
             let mut volumes = Vec::new();
             let mut next_hardware = Instant::now();
@@ -77,6 +79,8 @@ impl Monitor {
                     hardware.cpu_temperature = cpu.temperature;
                     hardware.cpu_watts = cpu.watts;
                     cpu_sensor_note = cpu.note;
+                    pawnio_missing =
+                        cpu.temperature.is_none() && crate::sensor_service::pawnio_missing();
                     if let Some(nvidia) = &nvidia {
                         nvidia.read(&mut hardware);
                     }
@@ -97,6 +101,7 @@ impl Monitor {
                         hardware: hardware.clone(),
                         hardware_sampled,
                         cpu_sensor_note,
+                        pawnio_missing,
                         cpu_mhz: counters.and_then(Counters::cpu_mhz),
                         ram_cache: resources::system_cache(),
                         adapters: network.read(),

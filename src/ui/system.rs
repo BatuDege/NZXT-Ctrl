@@ -1,12 +1,51 @@
 use super::native::{self, Theme, wide};
 use crate::system_info::{Details, Readings};
+use std::io;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub const CARDS_TOP: i32 = 98;
 const IO_TOP: i32 = 372;
 const IO_ROW: i32 = 54;
+
+pub fn install_pawnio() -> io::Result<Child> {
+    let system_root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::other("Windows-Verzeichnis nicht gefunden."))?;
+    let powershell =
+        PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    // Keep the release URL and the SHA-256 from the official release assets in sync.
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+        $folder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        try {
+            $installer = Join-Path $folder 'PawnIO_setup.exe'
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -Uri 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' -OutFile $installer
+            if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne '1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032') {
+                throw 'Unexpected installer checksum.'
+            }
+            $setup = Start-Process -FilePath $installer -Verb RunAs -Wait -PassThru
+            if ($setup.ExitCode -ne 0 -or -not (Get-Service -Name PawnIO -ErrorAction SilentlyContinue)) {
+                throw 'PawnIO setup did not complete.'
+            }
+        } finally {
+            Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue
+            [IO.Directory]::Delete($folder)
+        }
+    "#;
+    Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
 
 pub fn bottom(details: &Details) -> i32 {
     let rows = details.adapters.len().max(details.volumes.len()).max(1) as i32;
@@ -26,8 +65,13 @@ pub fn paint(dc: HDC, theme: &Theme, x: i32, scroll: i32, load: &Readings, detai
             [
                 (
                     "Temperatur",
-                    celsius(hw.cpu_temperature)
-                        .or_else(|| detail.cpu_sensor_note.map(String::from)),
+                    celsius(hw.cpu_temperature).or_else(|| {
+                        if detail.pawnio_missing {
+                            Some("PawnIO fehlt".into())
+                        } else {
+                            detail.cpu_sensor_note.map(String::from)
+                        }
+                    }),
                 ),
                 ("Ø-Takt", frequency(detail.cpu_mhz)),
                 ("Leistung", watts(hw.cpu_watts)),

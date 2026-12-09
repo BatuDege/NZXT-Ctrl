@@ -13,6 +13,7 @@ use native::{Layout, Theme, WIDTH, get_text, set_text, wide};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io;
 use std::path::PathBuf;
+use std::process::Child;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -306,6 +307,7 @@ struct Toolbar {
     mouse_status: HWND,
     mouse_values: [HWND; 4],
     battery_details: HWND,
+    pawnio_install: HWND,
     system_toggle: HWND,
     battery_toggle: HWND,
     fan_agent_toggle: HWND,
@@ -375,6 +377,12 @@ impl Toolbar {
         }
         let system_toggle =
             system_layout.button("Aus", [780, 283, 100, 34], theme.normal, false)?;
+        let pawnio_install = system_layout.button(
+            "PawnIO installieren",
+            [150, 103, 142, 25],
+            theme.small,
+            false,
+        )?;
         let battery_toggle =
             mouse_layout.button("Aus", [780, 182, 100, 34], theme.normal, false)?;
         native::update_power(system_toggle, false);
@@ -440,6 +448,7 @@ impl Toolbar {
             mouse_status,
             mouse_values,
             battery_details,
+            pawnio_install,
             system_toggle,
             battery_toggle,
             fan_agent_toggle,
@@ -502,6 +511,7 @@ struct Window {
     readings: RefCell<Readings>,
     details: RefCell<Details>,
     system_icon: RefCell<Option<SystemIcon>>,
+    pawnio_setup: RefCell<Option<Child>>,
     battery_monitor: RefCell<Option<battery_tray::BatteryMonitor>>,
     battery: RefCell<Option<battery_tray::Battery>>,
     fan_poll: RefCell<Option<FanPoll>>,
@@ -544,6 +554,7 @@ impl Window {
             readings: RefCell::new(Readings::default()),
             details: RefCell::new(Details::default()),
             system_icon: RefCell::new(None),
+            pawnio_setup: RefCell::new(None),
             battery_monitor: RefCell::new(None),
             battery: RefCell::new(None),
             fan_poll: RefCell::new(None),
@@ -647,6 +658,7 @@ impl Window {
             native::set_primary(toolbar.mouse, mouse);
             toolbar.lighting_layout.show(lighting);
             toolbar.system_layout.show(system);
+            unsafe { ShowWindow(toolbar.pawnio_install, SW_HIDE) };
             toolbar.mouse_layout.show(mouse);
             toolbar.fan_controls.show(fans);
             if lighting {
@@ -753,6 +765,7 @@ impl Window {
             *self.details.borrow_mut() = sample.details;
         }
         if self.tab.get() == Tab::System {
+            self.update_pawnio_install(parent);
             let height = system::bottom(&self.details.borrow()) + 24;
             if self.height.replace(height) != height {
                 self.position(parent, self.scroll.get());
@@ -764,6 +777,58 @@ impl Window {
                     bottom: height - self.scroll.get(),
                 };
                 unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(parent, &area, 0) };
+            }
+        }
+    }
+
+    fn update_pawnio_install(&self, parent: HWND) {
+        let Some(toolbar) = self.toolbar.get() else {
+            return;
+        };
+        let mut setup = self.pawnio_setup.borrow_mut();
+        let result = match setup.as_mut().map(Child::try_wait) {
+            Some(Ok(Some(status))) => Some(status.success()),
+            Some(Err(_)) => Some(false),
+            _ => None,
+        };
+        if result.is_some() {
+            setup.take();
+            set_text(toolbar.pawnio_install, "PawnIO installieren");
+        }
+        if result == Some(true) {
+            self.details.borrow_mut().pawnio_missing = false;
+        }
+        let installing = setup.is_some();
+        drop(setup);
+        unsafe {
+            EnableWindow(toolbar.pawnio_install, (!installing).into());
+            ShowWindow(
+                toolbar.pawnio_install,
+                if self.details.borrow().pawnio_missing || installing {
+                    SW_SHOWNA
+                } else {
+                    SW_HIDE
+                },
+            );
+        }
+        if let Some(success) = result {
+            let message = if success {
+                "PawnIO ist installiert. Falls bei der CPU-Temperatur „Dienst fehlt“ steht, richte den NZXT Ctrl Sensor Service mit integration\\install-sensor-service.ps1 ein."
+            } else {
+                "Die PawnIO-Installation wurde abgebrochen oder ist fehlgeschlagen."
+            };
+            unsafe {
+                MessageBoxW(
+                    parent,
+                    wide(message).as_ptr(),
+                    w!("PawnIO"),
+                    MB_OK
+                        | if success {
+                            MB_ICONINFORMATION
+                        } else {
+                            MB_ICONWARNING
+                        },
+                );
             }
         }
     }
@@ -1058,6 +1123,30 @@ impl Window {
             return Ok(());
         }
         if notification == BN_CLICKED as usize {
+            if source == toolbar.pawnio_install {
+                if self.pawnio_setup.borrow().is_none() && self.details.borrow().pawnio_missing {
+                    match system::install_pawnio() {
+                        Ok(setup) => {
+                            *self.pawnio_setup.borrow_mut() = Some(setup);
+                            set_text(toolbar.pawnio_install, "Installation läuft …");
+                            unsafe { EnableWindow(toolbar.pawnio_install, 0) };
+                        }
+                        Err(error) => {
+                            let message =
+                                format!("PawnIO-Setup konnte nicht gestartet werden. {error}");
+                            unsafe {
+                                MessageBoxW(
+                                    parent,
+                                    wide(&message).as_ptr(),
+                                    w!("PawnIO"),
+                                    MB_OK | MB_ICONWARNING,
+                                )
+                            };
+                        }
+                    }
+                }
+                return Ok(());
+            }
             if source == toolbar.fan_agent_toggle {
                 let enabled = !self.profiles.borrow().fan_agent_enabled();
                 let path = self

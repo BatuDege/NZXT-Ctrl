@@ -127,7 +127,7 @@ impl CpuSensors {
     }
 }
 
-fn intel_package_thermal() -> Option<bool> {
+pub(super) fn intel_package_thermal() -> Option<bool> {
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::__cpuid;

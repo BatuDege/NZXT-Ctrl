@@ -7,8 +7,8 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_GEN_FAILURE, GetLastError, INVALID_HANDLE_VALUE,
-    LocalFree,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_GEN_FAILURE, ERROR_SERVICE_DOES_NOT_EXIST,
+    GetLastError, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -30,6 +30,25 @@ pub struct CpuReading {
     pub temperature: Option<f64>,
     pub watts: Option<f64>,
     pub note: Option<&'static str>,
+}
+
+pub fn pawnio_missing() -> bool {
+    if pawnio::intel_package_thermal() != Some(true) {
+        return false;
+    }
+    unsafe {
+        let manager = OpenSCManagerW(null_mut(), null_mut(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return false;
+        }
+        let driver = OpenServiceW(manager, w!("PawnIO"), SERVICE_QUERY_STATUS);
+        let missing = driver.is_null() && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
+        if !driver.is_null() {
+            CloseServiceHandle(driver);
+        }
+        CloseServiceHandle(manager);
+        missing
+    }
 }
 
 pub fn read_cpu() -> CpuReading {

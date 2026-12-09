@@ -38,7 +38,9 @@ cargo build --release --locked
 
 Auf unterstützten Intel-x64-Prozessoren liest der **NZXT Ctrl Sensor Service** die CPU-Pakettemperatur und die RAPL-Paketenergie über den installierten [PawnIO-Treiber](https://pawnio.eu/) und das mitgelieferte, signierte IntelMSR-Modul. Die mittlere Paketleistung wird aus zwei Energiemessungen berechnet. Der Dienst startet automatisch mit Windows. Die Desktop-App und der Lüfter-Agent lesen seine Messwerte mit normalen Benutzerrechten. Fehlt die Temperatur der aktiven CPU- oder GPU-Kurve, fordert der Agent für diesen Kanal 100 % an.
 
-Nach dem Release-Build und mit installiertem PawnIO richtest du den Dienst mit einer einmaligen Admin-Bestätigung ein.
+Wenn PawnIO fehlt, kannst du in der Systeminfo auf **PawnIO installieren** klicken. Die App lädt den offiziellen Installer herunter, prüft seine SHA-256-Prüfsumme und startet das Setup mit einer Windows-Admin-Abfrage. Wähle im Installer die signierte Standardversion.
+
+Nach dem Release-Build und mit installiertem PawnIO richtest du den Sensor-Dienst mit einer einmaligen Admin-Bestätigung ein.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integration\install-sensor-service.ps1
