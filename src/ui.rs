@@ -42,6 +42,7 @@ const FAN_TOP: i32 = 164;
 const EMPTY_HEIGHT: i32 = 96;
 const CARD_WIDTH: i32 = 876;
 const SYSTEM_PANEL: [i32; 4] = [24, 236, CARD_WIDTH, 124];
+const MOUSE_PANEL: [i32; 4] = [24, 98, CARD_WIDTH, 268];
 
 struct Row {
     top: i32,
@@ -295,12 +296,15 @@ struct Toolbar {
     layout: Layout,
     lighting_layout: Layout,
     system_layout: Layout,
+    mouse_layout: Layout,
     fan_controls: Layout,
     sidebar: Layout,
     lighting: HWND,
     fans: HWND,
     system: HWND,
     mouse: HWND,
+    mouse_status: HWND,
+    mouse_values: [HWND; 4],
     battery_details: HWND,
     system_toggle: HWND,
     battery_toggle: HWND,
@@ -324,27 +328,55 @@ impl Toolbar {
         let mut layout = Layout::new(parent, false);
         let mut lighting_layout = Layout::new(parent, false);
         let mut system_layout = Layout::new(parent, true);
+        let mut mouse_layout = Layout::new(parent, true);
         let mut fan_controls = Layout::new(parent, true);
         let mut sidebar = Layout::new(parent, true);
         let brand = sidebar.label("NZXT CTRL", [38, 42, 116, 22], theme.small)?;
         let lighting = sidebar.button("Beleuchtung", [36, 82, 124, 38], theme.normal, true)?;
         let fans = sidebar.button("Lüfter", [36, 128, 124, 38], theme.normal, false)?;
         let system = sidebar.button("Systeminfo", [36, 174, 124, 38], theme.normal, false)?;
-        system_layout.label("NZXT Lift Elite Wireless", [44, 251, 345, 22], theme.normal)?;
-        let mouse = system_layout.label("—", [44, 277, 345, 22], theme.small)?;
-        let battery_details = system_layout.button(
+        let mouse = sidebar.button("Maus", [36, 220, 124, 38], theme.normal, false)?;
+        let mouse_name = mouse_layout.label(
+            "NZXT Lift Elite Wireless",
+            [44, 113, 500, 28],
+            theme.heading,
+        )?;
+        let mouse_status = mouse_layout.label("", [44, 145, 500, 22], theme.small)?;
+        native::mark_panel(mouse_name);
+        native::mark_panel(mouse_status);
+        let mut mouse_values = [null_mut(); 4];
+        for (index, label) in ["Akkustand", "Spannung", "Ladestatus", "Restlaufzeit"]
+            .into_iter()
+            .enumerate()
+        {
+            let top = 184 + index as i32 * 37;
+            let caption = mouse_layout.label(label, [44, top, 153, 26], theme.small)?;
+            let value = mouse_layout.label("—", [215, top, 350, 26], theme.normal)?;
+            native::mark_panel(caption);
+            native::mark_panel(value);
+            mouse_values[index] = value;
+        }
+        let battery_details = mouse_layout.button(
             "Akkuübersicht öffnen",
-            [44, 311, 180, 34],
+            [670, 311, 210, 34],
             theme.normal,
             false,
         )?;
-        system_layout.label("Taskleiste", [580, 248, 180, 20], theme.small)?;
-        system_layout.label("CPU, GPU und RAM", [580, 278, 185, 22], theme.normal)?;
-        system_layout.label("Mausakku", [580, 318, 185, 22], theme.normal)?;
+        let tray = system_layout.label("Taskleiste", [44, 250, 180, 20], theme.small)?;
+        let resources =
+            system_layout.label("CPU, GPU und RAM", [44, 290, 185, 22], theme.normal)?;
+        let battery_caption = mouse_layout.label(
+            "Mausakku in der Taskleiste",
+            [570, 189, 200, 22],
+            theme.normal,
+        )?;
+        for caption in [tray, resources, battery_caption] {
+            native::mark_panel(caption);
+        }
         let system_toggle =
-            system_layout.button("Aus", [780, 271, 100, 34], theme.normal, false)?;
+            system_layout.button("Aus", [780, 283, 100, 34], theme.normal, false)?;
         let battery_toggle =
-            system_layout.button("Aus", [780, 311, 100, 34], theme.normal, false)?;
+            mouse_layout.button("Aus", [780, 182, 100, 34], theme.normal, false)?;
         native::update_power(system_toggle, false);
         native::update_power(battery_toggle, false);
         native::mark_accent(brand);
@@ -398,12 +430,15 @@ impl Toolbar {
             layout,
             lighting_layout,
             system_layout,
+            mouse_layout,
             fan_controls,
             sidebar,
             lighting,
             fans,
             system,
             mouse,
+            mouse_status,
+            mouse_values,
             battery_details,
             system_toggle,
             battery_toggle,
@@ -456,6 +491,7 @@ enum Tab {
     Lighting,
     Fans,
     System,
+    Mouse,
 }
 
 struct Window {
@@ -467,7 +503,7 @@ struct Window {
     details: RefCell<Details>,
     system_icon: RefCell<Option<SystemIcon>>,
     battery_monitor: RefCell<Option<battery_tray::BatteryMonitor>>,
-    battery: Cell<Option<battery_tray::Battery>>,
+    battery: RefCell<Option<battery_tray::Battery>>,
     fan_poll: RefCell<Option<FanPoll>>,
     next_fan_poll: Cell<Instant>,
     theme: Theme,
@@ -509,7 +545,7 @@ impl Window {
             details: RefCell::new(Details::default()),
             system_icon: RefCell::new(None),
             battery_monitor: RefCell::new(None),
-            battery: Cell::new(None),
+            battery: RefCell::new(None),
             fan_poll: RefCell::new(None),
             next_fan_poll: Cell::new(Instant::now()),
             theme: Theme::new(),
@@ -588,6 +624,7 @@ impl Window {
         let fans = tab == Tab::Fans;
         let lighting = tab == Tab::Lighting;
         let system = tab == Tab::System;
+        let mouse = tab == Tab::Mouse;
         let groups = self.groups.borrow();
         for group in groups.iter() {
             group.layout.show(lighting);
@@ -601,19 +638,25 @@ impl Window {
                     Tab::Lighting => "Beleuchtung",
                     Tab::Fans => "Lüfter",
                     Tab::System => "Systeminfo",
+                    Tab::Mouse => "Maus",
                 },
             );
             native::set_primary(toolbar.lighting, lighting);
             native::set_primary(toolbar.fans, fans);
             native::set_primary(toolbar.system, system);
+            native::set_primary(toolbar.mouse, mouse);
             toolbar.lighting_layout.show(lighting);
             toolbar.system_layout.show(system);
+            toolbar.mouse_layout.show(mouse);
             toolbar.fan_controls.show(fans);
             if lighting {
                 toolbar.show_devices(groups.len(), groups.iter().map(|g| g.rows.len()).sum());
             }
             unsafe {
-                ShowWindow(toolbar.scan, if system { SW_HIDE } else { SW_SHOWNA });
+                ShowWindow(
+                    toolbar.scan,
+                    if system || mouse { SW_HIDE } else { SW_SHOWNA },
+                );
                 ShowWindow(
                     toolbar.fan_empty,
                     if fans && last_fan.is_none() {
@@ -626,6 +669,8 @@ impl Window {
         }
         let bottom = if system {
             system::bottom(&self.details.borrow())
+        } else if mouse {
+            MOUSE_PANEL[1] + MOUSE_PANEL[3]
         } else if fans {
             last_fan.map_or(FAN_TOP + EMPTY_HEIGHT, |g| g.fan_y + g.fan_height)
         } else {
@@ -707,19 +752,7 @@ impl Window {
             *self.readings.borrow_mut() = sample.readings;
             *self.details.borrow_mut() = sample.details;
         }
-        if self.tab.get() == Tab::System
-            && let Some(toolbar) = self.toolbar.get()
-        {
-            let mouse = self.battery.get().map_or_else(
-                || "Akku nicht verfügbar".into(),
-                |battery| {
-                    let charging = if battery.charging { " · Lädt" } else { "" };
-                    format!("{} %{charging}", battery.percent)
-                },
-            );
-            if get_text(toolbar.mouse) != mouse {
-                set_text(toolbar.mouse, &mouse);
-            }
+        if self.tab.get() == Tab::System {
             let height = system::bottom(&self.details.borrow()) + 24;
             if self.height.replace(height) != height {
                 self.position(parent, self.scroll.get());
@@ -747,16 +780,16 @@ impl Window {
         action(monitor.as_mut().expect("started battery monitor"))
     }
 
-    fn update_battery(&self, parent: HWND) {
+    fn update_battery(&self) {
         let mut slot = self.battery_monitor.borrow_mut();
         let Some(monitor) = slot.as_ref() else { return };
         loop {
             match monitor.updates.try_recv() {
-                Ok(reading) => self.battery.set(reading),
+                Ok(reading) => *self.battery.borrow_mut() = reading,
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     slot.take();
-                    self.battery.set(None);
+                    self.battery.borrow_mut().take();
                     if let Some(toolbar) = self.toolbar.get() {
                         native::update_power(toolbar.battery_toggle, false);
                     }
@@ -764,7 +797,44 @@ impl Window {
                 }
             }
         }
-        self.update_system_info(parent);
+        self.update_mouse("Keine Mausdaten verfügbar");
+    }
+
+    fn update_mouse(&self, unavailable: &str) {
+        let Some(toolbar) = self.toolbar.get() else {
+            return;
+        };
+        let battery = self.battery.borrow();
+        let (status, values) = match battery.as_ref() {
+            Some(battery) => {
+                let runtime = if battery.charging {
+                    "—".into()
+                } else {
+                    battery.remaining_runtime.map_or_else(
+                        || "Noch zu wenig Verbrauchsdaten".into(),
+                        crate::tray::runtime_label,
+                    )
+                };
+                (
+                    battery.connection.as_str(),
+                    [
+                        format!("{} %", battery.percent),
+                        format!("{} mV", battery.voltage_mv),
+                        if battery.charging { "Lädt" } else { "Akku" }.into(),
+                        runtime,
+                    ],
+                )
+            }
+            None => (unavailable, std::array::from_fn(|_| "—".into())),
+        };
+        if get_text(toolbar.mouse_status) != status {
+            set_text(toolbar.mouse_status, status);
+        }
+        for (control, value) in toolbar.mouse_values.into_iter().zip(values) {
+            if get_text(control) != value {
+                set_text(control, &value);
+            }
+        }
     }
     fn update_profile_list(&self, toolbar: &Toolbar, text: &str) {
         unsafe {
@@ -1011,8 +1081,14 @@ impl Window {
             if source == toolbar.scan {
                 return self.refresh(parent);
             }
-            if source == toolbar.lighting || source == toolbar.fans || source == toolbar.system {
-                let tab = if source == toolbar.system {
+            if source == toolbar.lighting
+                || source == toolbar.fans
+                || source == toolbar.system
+                || source == toolbar.mouse
+            {
+                let tab = if source == toolbar.mouse {
+                    Tab::Mouse
+                } else if source == toolbar.system {
                     Tab::System
                 } else if source == toolbar.fans {
                     Tab::Fans
@@ -1022,9 +1098,15 @@ impl Window {
                 if self.tab.replace(tab) != tab {
                     self.status("");
                     self.update_view(parent, 0);
-                    if tab == Tab::System {
-                        self.with_battery_monitor(parent, |_| Ok(()))?;
-                    }
+                }
+                if tab == Tab::Mouse && self.battery_monitor.borrow().is_none() {
+                    let result = self.with_battery_monitor(parent, |_| Ok(()));
+                    self.update_mouse(if result.is_ok() {
+                        "Suche nach Maus …"
+                    } else {
+                        "Keine Mausdaten verfügbar"
+                    });
+                    return result;
                 }
                 return Ok(());
             }
@@ -1166,6 +1248,9 @@ impl Window {
                 .system_layout
                 .position(self.left.get(), self.scroll.get());
             toolbar
+                .mouse_layout
+                .position(self.left.get(), self.scroll.get());
+            toolbar
                 .lighting_layout
                 .position(self.left.get(), self.scroll.get());
         }
@@ -1193,7 +1278,13 @@ impl Window {
         let x = self.left.get();
         let scroll = self.scroll.get();
         self.theme.draw_background(dc, &paint.rcPaint);
-        native::draw_panel(dc, x - SIDEBAR_WIDTH + 24, 24, 148, 206);
+        native::draw_panel(dc, x - SIDEBAR_WIDTH + 24, 24, 148, 252);
+        if self.tab.get() == Tab::Mouse {
+            let [left, top, width, height] = MOUSE_PANEL;
+            native::draw_panel(dc, x + left, top - scroll, width, height);
+            unsafe { EndPaint(window, &paint) };
+            return;
+        }
         if self.tab.get() == Tab::System {
             system::paint(
                 dc,
@@ -1397,7 +1488,7 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 battery_tray::BATTERY_UPDATE => {
-                    state.update_battery(window);
+                    state.update_battery();
                     return 0;
                 }
                 FAN_AGENT_PREFERENCE_CHANGED => {

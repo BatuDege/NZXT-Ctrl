@@ -2,15 +2,18 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::Duration;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMessageW, WM_APP};
 
 pub const BATTERY_UPDATE: u32 = WM_APP + 2;
 
-#[derive(Clone, Copy)]
 pub struct Battery {
     pub percent: u8,
+    pub voltage_mv: u16,
     pub charging: bool,
+    pub connection: String,
+    pub remaining_runtime: Option<Duration>,
 }
 
 pub struct BatteryMonitor {
@@ -35,13 +38,16 @@ impl BatteryMonitor {
         let window = window as usize;
         thread::Builder::new().spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
-                let reading = line.split_once(' ').and_then(|(percent, charging)| {
-                    let percent = percent.parse().ok().filter(|&value| value <= 100)?;
+                let reading = (|| {
+                    let mut fields = line.splitn(5, ' ');
                     Some(Battery {
-                        percent,
-                        charging: charging == "1",
+                        percent: fields.next()?.parse().ok().filter(|&value| value <= 100)?,
+                        charging: fields.next()? == "1",
+                        voltage_mv: fields.next()?.parse().ok()?,
+                        remaining_runtime: fields.next()?.parse().ok().map(Duration::from_secs),
+                        connection: fields.next()?.to_owned(),
                     })
-                });
+                })();
                 if send.send(reading).is_err() {
                     break;
                 }

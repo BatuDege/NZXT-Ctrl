@@ -72,17 +72,6 @@ impl BatteryApp {
     }
 
     fn set_state(&mut self, state: MonitorState) {
-        let line = state.reading.as_ref().map_or_else(
-            || "-".to_owned(),
-            |reading| {
-                format!(
-                    "{} {}",
-                    reading.battery.percentage,
-                    u8::from(reading.battery.charging)
-                )
-            },
-        );
-        let _ = writeln!(std::io::stdout(), "{line}");
         self.polled = true;
         if let Some(error) = state.error {
             self.last_error = Some((error, Instant::now()));
@@ -113,6 +102,24 @@ impl BatteryApp {
                 self.reading = Some(reading);
                 self.connected = true;
             }
+        }
+        let mut output = std::io::stdout().lock();
+        if let Some(reading) = self.reading.as_ref().filter(|_| self.connected) {
+            let battery = &reading.battery;
+            let runtime = self
+                .remaining_runtime
+                .map_or_else(|| "-".to_owned(), |time| time.as_secs().to_string());
+            let _ = writeln!(
+                output,
+                "{} {} {} {} {}",
+                battery.percentage,
+                u8::from(battery.charging),
+                battery.voltage_mv,
+                runtime,
+                reading.connection,
+            );
+        } else {
+            let _ = writeln!(output, "-");
         }
         self.update_tray();
         self.warn_if_low();
@@ -309,7 +316,7 @@ impl eframe::App for BatteryApp {
 }
 
 pub const ARG: &str = "--battery-tray";
-pub use ui::run_history_demo;
+pub use ui::{run_history_demo, runtime_label};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (history, history_error) = match History::load() {
