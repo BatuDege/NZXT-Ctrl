@@ -2,6 +2,7 @@
 name = "NZXT-Ctrl"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [build-dependencies]
 embed-resource = "3.0"

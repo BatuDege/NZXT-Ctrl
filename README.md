@@ -74,3 +74,9 @@ Die Hardwaretests werden standardmäßig übersprungen. Für alle Hardwaretests 
 ```powershell
 cargo test --locked -- --ignored
 ```
+
+## Lizenz
+
+Der eigene Code von NZXT Ctrl steht unter der [MIT-Lizenz](LICENSE). Für das eingebettete PawnIO-Modul IntelMSR, die Rust-Abhängigkeiten und die mitgelieferten Schriften gelten die jeweiligen [Drittanbieterhinweise](THIRD-PARTY-NOTICES.md).
+
+Bei einem Windows-Release gehören `LICENSE`, `THIRD-PARTY-NOTICES.md` sowie `assets/pawnio/NOTICE.md` und `assets/pawnio/COPYING` ins Downloadpaket. Stelle am selben Downloadort auch den vollständigen Quellstand des [verwendeten Moduls](https://github.com/namazso/PawnIO.Modules/tree/0.2.12) und den zugehörigen NZXT-Ctrl-Quellstand zum Neubauen der EXE bereit.
