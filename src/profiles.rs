@@ -46,11 +46,16 @@ pub struct Profiles {
     pub names: BTreeMap<String, String>,
     pub saved: BTreeMap<String, ChannelSettings>,
     pub active: Option<String>,
+    pub apply_lighting_on_startup: Option<bool>,
     pub fans: BTreeMap<String, FanSettings>,
     pub fan_agent_enabled: Option<bool>,
 }
 
 impl Profiles {
+    pub fn apply_lighting_on_startup(&self) -> bool {
+        self.apply_lighting_on_startup.unwrap_or(true)
+    }
+
     pub fn fan_agent_enabled(&self) -> bool {
         self.fan_agent_enabled.unwrap_or(true)
     }
@@ -189,5 +194,16 @@ mod tests {
         let profiles: Profiles =
             serde_json::from_str(r#"{"names":{},"saved":{},"active":null}"#).unwrap();
         assert!(profiles.fans.is_empty());
+    }
+
+    #[test]
+    fn startup_lighting_defaults_to_enabled_and_preserves_opt_out() {
+        let mut profiles: Profiles = serde_json::from_str(r#"{"saved":{},"active":null}"#).unwrap();
+        assert!(profiles.apply_lighting_on_startup());
+
+        profiles.apply_lighting_on_startup = Some(false);
+        let decoded: Profiles =
+            serde_json::from_slice(&serde_json::to_vec(&profiles).unwrap()).unwrap();
+        assert!(!decoded.apply_lighting_on_startup());
     }
 }

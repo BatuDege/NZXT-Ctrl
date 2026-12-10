@@ -35,9 +35,9 @@ pub(crate) const FAN_AGENT_PREFERENCE_CHANGED: u32 = WM_APP + 3;
 const BRIGHTNESS_DELAY_MS: u32 = 350;
 const FAN_TIMER_ID: usize = 1;
 const FAN_TIMER_TICK_MS: u32 = 150;
-const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 118];
-const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 118];
-const DEVICES_TOP: i32 = 270;
+const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 162];
+const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 162];
+const DEVICES_TOP: i32 = 314;
 const SIDEBAR_WIDTH: i32 = 176;
 const FAN_AGENT_PANEL: [i32; 4] = [24, 98, 876, 76];
 const FAN_TOP: i32 = 190;
@@ -52,6 +52,8 @@ struct Row {
     name: HWND,
     swatch: HWND,
     brightness: HWND,
+    dim: HWND,
+    brighten: HWND,
     power: HWND,
     color: Cell<Color>,
     on: Cell<bool>,
@@ -162,9 +164,9 @@ impl Group {
                     [48, row_y + 7, 75, 24],
                     theme.normal,
                 )?;
-                let name = layout.edit(
+                let name = layout.framed_edit(
                     profiles.names.get(&key).map(String::as_str).unwrap_or(""),
-                    [138, row_y + 5, 310, 24],
+                    [138, row_y + 4, 310, 26],
                     theme.normal,
                     false,
                 )?;
@@ -184,9 +186,13 @@ impl Group {
                     )?;
                 }
                 let center = row_y + if port.is_some() { 8 } else { 0 };
-                let swatch = layout.button("", [482, center, 152, 34], theme.normal, false)?;
-                let brightness = layout.edit("", [663, center + 5, 57, 24], theme.normal, true)?;
-                layout.label("%", [726, center + 7, 25, 23], theme.small)?;
+                let swatch = layout.button("", [470, center, 131, 34], theme.normal, false)?;
+                let dim = layout.button("−", [618, center + 2, 29, 30], theme.normal, false)?;
+                let brightness =
+                    layout.framed_edit("", [651, center + 3, 51, 28], theme.normal, true)?;
+                layout.label("%", [706, center + 7, 17, 23], theme.small)?;
+                let brighten =
+                    layout.button("+", [728, center + 2, 29, 30], theme.normal, false)?;
                 let power = layout.button("An", [767, center, 109, 34], theme.normal, false)?;
                 let row = Row {
                     top: row_y,
@@ -195,6 +201,8 @@ impl Group {
                     name,
                     swatch,
                     brightness,
+                    dim,
+                    brighten,
                     power,
                     color: Cell::new(Color::DEFAULT),
                     on: Cell::new(true),
@@ -219,8 +227,8 @@ impl Group {
                 for (title, x, width) in [
                     ("Port", 48, 75),
                     ("Kanalname und Zubehör", 138, 310),
-                    ("Farbe", 482, 152),
-                    ("Helligkeit", 663, 91),
+                    ("Farbe", 470, 131),
+                    ("Helligkeit", 618, 139),
                     ("An / Aus", 767, 109),
                 ] {
                     layout.label(title, [x, y + 84, width, 20], theme.small)?;
@@ -321,6 +329,7 @@ struct Toolbar {
     profile: HWND,
     active_profile: HWND,
     profile_state: HWND,
+    startup_lighting_toggle: HWND,
     rgb_scope: HWND,
     rgb_devices: HWND,
     load: HWND,
@@ -424,6 +433,13 @@ impl Toolbar {
         let save = lighting_layout.button("Speichern", [400, 134, 114, 34], theme.normal, false)?;
         let active_profile = lighting_layout.label("", [44, 180, 277, 22], theme.small)?;
         let profile_state = lighting_layout.label("", [332, 180, 182, 22], theme.small)?;
+        let startup_lighting_label = lighting_layout.label(
+            "Profil beim App-Start anwenden",
+            [44, 220, 350, 22],
+            theme.normal,
+        )?;
+        let startup_lighting_toggle =
+            lighting_layout.button("An", [414, 213, 100, 34], theme.normal, false)?;
         let channels =
             lighting_layout.label("Alle Controller", [568, 109, 304, 20], theme.small)?;
         let color =
@@ -444,6 +460,8 @@ impl Toolbar {
             label,
             active_profile,
             profile_state,
+            startup_lighting_label,
+            startup_lighting_toggle,
             rgb_scope,
             load,
             save,
@@ -455,7 +473,8 @@ impl Toolbar {
         ] {
             native::mark_panel(control);
         }
-        let rgb_devices = lighting_layout.label("Controller", [24, 226, 376, 32], theme.heading)?;
+        let rgb_devices =
+            lighting_layout.label("Controller", [24, DEVICES_TOP - 44, 376, 32], theme.heading)?;
         let status = layout.label("", [24, 71, 876, 23], theme.small)?;
         Ok(Self {
             layout,
@@ -483,6 +502,7 @@ impl Toolbar {
             profile,
             active_profile,
             profile_state,
+            startup_lighting_toggle,
             rgb_scope,
             rgb_devices,
             load,
@@ -1257,6 +1277,27 @@ impl Window {
         result
     }
 
+    fn apply_startup_lighting(&self, parent: HWND) -> io::Result<()> {
+        let profiles = self.profiles.borrow();
+        let active = profiles
+            .active
+            .as_ref()
+            .filter(|name| profiles.saved.contains_key(*name));
+        if profiles.apply_lighting_on_startup()
+            && let Some(name) = active
+            && self
+                .groups
+                .borrow()
+                .iter()
+                .any(|group| !group.rows.is_empty())
+        {
+            self.apply(parent, Scope::All, false).map_err(|error| {
+                io::Error::other(format!("Profil „{name}“ beim Start: {error}"))
+            })?;
+        }
+        Ok(())
+    }
+
     fn write_lighting(&self, parent: HWND, scope: Scope, off: bool) -> io::Result<()> {
         let groups = self.groups.borrow();
         let mut writes = Vec::new();
@@ -1335,8 +1376,16 @@ impl Window {
             return Ok(());
         };
         // The profile combo box emits notifications as its selection and text change.
-        if source == toolbar.profile {
-            return Ok(());
+        if source == toolbar.profile || source == toolbar.fan_editor.mode {
+            if matches!(
+                notification as u32,
+                CBN_SETFOCUS | CBN_KILLFOCUS | CBN_DROPDOWN | CBN_CLOSEUP | CBN_SELCHANGE
+            ) {
+                unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(source, null(), 0) };
+            }
+            if source == toolbar.profile {
+                return Ok(());
+            }
         }
         let editor = &toolbar.fan_editor;
         if notification == EN_CHANGE as usize && editor.edits_curve(source) {
@@ -1456,6 +1505,17 @@ impl Window {
             if source == toolbar.save {
                 return self.save_profile(parent, toolbar);
             }
+            if source == toolbar.startup_lighting_toggle {
+                let enabled = !self.profiles.borrow().apply_lighting_on_startup();
+                self.update_store(|profiles| profiles.apply_lighting_on_startup = Some(enabled))?;
+                native::update_power(source, enabled);
+                self.status(if enabled {
+                    "Profil wird beim App-Start angewendet."
+                } else {
+                    "Automatisches Anwenden beim App-Start deaktiviert."
+                });
+                return Ok(());
+            }
             if source == toolbar.load {
                 return self.load_profile(parent, toolbar);
             }
@@ -1541,6 +1601,19 @@ impl Window {
                     return Ok(());
                 }
                 if notification == BN_CLICKED as usize {
+                    if source == row.dim || source == row.brighten {
+                        let current = row.setting()?.brightness;
+                        let brightness = if source == row.dim {
+                            current.saturating_sub(5)
+                        } else {
+                            (current + 5).min(100)
+                        };
+                        if brightness != current {
+                            set_text(row.brightness, &brightness.to_string());
+                            return self.commit_brightness(parent, row.brightness, false);
+                        }
+                        return Ok(());
+                    }
                     if source == row.swatch {
                         return self.pick_color(parent, scope);
                     }
@@ -1828,6 +1901,10 @@ unsafe extern "system" fn window_proc(
                         return -1;
                     };
                     let toolbar = state.toolbar.get_or_init(|| toolbar);
+                    native::update_power(
+                        toolbar.startup_lighting_toggle,
+                        state.profiles.borrow().apply_lighting_on_startup(),
+                    );
                     state.update_view(window, 0);
                     let active = state
                         .profiles
@@ -1836,7 +1913,10 @@ unsafe extern "system" fn window_proc(
                         .clone()
                         .unwrap_or_else(|| "Standard".into());
                     state.update_profile_list(toolbar, &active);
-                    if let Err(error) = state.refresh(window) {
+                    if let Err(error) = state
+                        .refresh(window)
+                        .and_then(|()| state.apply_startup_lighting(window))
+                    {
                         state.status(&error.to_string());
                     }
                     let _ = state.search_mouse(window);

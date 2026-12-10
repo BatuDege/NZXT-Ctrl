@@ -15,7 +15,7 @@ const FAN_READ_INTERVAL: Duration = Duration::from_secs(3);
 const TEMPERATURE_MAX_AGE: Duration = Duration::from_secs(12);
 
 pub(super) const LIST_WIDTH: i32 = 388;
-const EDITOR_PANEL: [i32; 4] = [428, super::FAN_TOP, 472, 420];
+const EDITOR_PANEL: [i32; 4] = [428, super::FAN_TOP, 472, 465];
 
 fn mode_label(mode: FanMode) -> &'static str {
     match mode {
@@ -57,9 +57,9 @@ impl FanRow {
             theme.normal,
             false,
         )?;
-        let name = layout.edit(
+        let name = layout.framed_edit(
             profiles.names.get(&key).map(String::as_str).unwrap_or(""),
-            [94, y + 3, 98, 24],
+            [94, y + 2, 98, 26],
             theme.normal,
             false,
         )?;
@@ -136,21 +136,21 @@ impl FanEditor {
             theme.normal,
         )?;
         manual_layout.label("Sollwert (%)", [x + 20, y + 134, 92, 24], theme.normal)?;
-        let duty = manual_layout.edit("", [x + 114, y + 130, 62, 26], theme.normal, true)?;
+        let duty = manual_layout.framed_edit("", [x + 114, y + 130, 62, 28], theme.normal, true)?;
+        curve_layout.label("Temperatur (°C)", [x + 20, y + 381, 113, 24], theme.small)?;
+        curve_layout.label("Sollwert (%)", [x + 20, y + 417, 113, 24], theme.small)?;
         let mut points = [(std::ptr::null_mut(), std::ptr::null_mut()); 4];
         for (index, controls) in points.iter_mut().enumerate() {
-            let left = x + 20 + index as i32 * 110;
+            let left = x + 137 + index as i32 * 81;
             curve_layout.label(
                 &format!("Punkt {}", index + 1),
-                [left, y + 351, 102, 20],
+                [left + 6, y + 351, 65, 20],
                 theme.small,
             )?;
             *controls = (
-                curve_layout.edit("", [left, y + 378, 42, 24], theme.normal, true)?,
-                curve_layout.edit("", [left + 60, y + 378, 42, 24], theme.normal, true)?,
+                curve_layout.framed_edit("", [left, y + 378, 65, 30], theme.normal, true)?,
+                curve_layout.framed_edit("", [left, y + 414, 65, 30], theme.normal, true)?,
             );
-            curve_layout.label("°C", [left + 43, y + 381, 17, 20], theme.small)?;
-            curve_layout.label("%", [left + 103, y + 381, 14, 20], theme.small)?;
         }
         let apply = layout.button("Setzen", [x + 344, y + 79, 108, 34], theme.normal, true)?;
         let editor = Self {

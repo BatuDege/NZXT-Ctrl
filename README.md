@@ -59,7 +59,7 @@ Bei Nvidia-Grafikkarten liefert NVML die GPU-Temperatur, den Grafiktakt und die 
 
 Zwischen zwei Kurvenpunkten berechnet die App den Sollwert linear. Unterhalb und oberhalb der Kurve gilt der jeweils nächste Endpunkt. Fehlt die gewählte Temperatur, setzt die App den Kanal auf 100 %, bis wieder ein Messwert vorliegt. Die Kurvensteuerung läuft in allen Tabs, solange NZXT Ctrl geöffnet ist.
 
-Beleuchtungsprofile, Kanalnamen und Lüftereinstellungen werden lokal unter `%LOCALAPPDATA%\NZXT-Ctrl\profiles.json` gespeichert. NZXT Ctrl wendet gespeicherte Lüftereinstellungen beim Start und nach **Neu suchen** an.
+Beleuchtungsprofile, Kanalnamen und Lüftereinstellungen werden lokal unter `%LOCALAPPDATA%\NZXT-Ctrl\profiles.json` gespeichert. Beim App-Start überträgt NZXT Ctrl das aktive Beleuchtungsprofil an die erkannten Controller. Der Schalter **Profil beim App-Start anwenden** ist standardmäßig eingeschaltet und lässt sich unter **Beleuchtung** dauerhaft ausschalten. NZXT Ctrl wendet gespeicherte Lüftereinstellungen beim Start und nach **Neu suchen** an.
 
 ## Tests
 

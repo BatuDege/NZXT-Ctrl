@@ -1,12 +1,15 @@
 use crate::lighting::Color;
 use std::io;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETMARGINS, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
+    COMBOBOXINFO, DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETMARGINS, GetComboBoxInfo, ODS_DISABLED,
+    ODS_FOCUS, ODS_SELECTED,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{PCWSTR, w};
 
@@ -212,12 +215,41 @@ impl Layout {
         font: HFONT,
         numeric: bool,
     ) -> io::Result<HWND> {
+        self.edit_control(text, bounds, font, numeric, 0)
+    }
+
+    pub fn framed_edit(
+        &mut self,
+        text: &str,
+        bounds: [i32; 4],
+        font: HFONT,
+        numeric: bool,
+    ) -> io::Result<HWND> {
+        let handle = self.edit_control(text, bounds, font, numeric, WS_BORDER)?;
+        unsafe { SetWindowSubclass(handle, Some(framed_edit_proc), 0, 0) };
+        Ok(handle)
+    }
+
+    fn edit_control(
+        &mut self,
+        text: &str,
+        bounds: [i32; 4],
+        font: HFONT,
+        numeric: bool,
+        frame_style: u32,
+    ) -> io::Result<HWND> {
         let style = if numeric {
             (ES_NUMBER | ES_CENTER) as u32
         } else {
             ES_AUTOHSCROLL as u32
         };
-        let handle = self.add(w!("EDIT"), text, WS_TABSTOP | style, bounds, font)?;
+        let handle = self.add(
+            w!("EDIT"),
+            text,
+            WS_TABSTOP | style | frame_style,
+            bounds,
+            font,
+        )?;
         unsafe {
             SendMessageW(handle, EM_SETLIMITTEXT, if numeric { 3 } else { 80 }, 0);
             SendMessageW(handle, EM_SETMARGINS, 3, 0x0008_0008);
@@ -229,11 +261,14 @@ impl Layout {
         let handle = self.add(
             w!("COMBOBOX"),
             "",
-            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN as u32,
+            WS_TABSTOP | WS_VSCROLL | WS_CLIPCHILDREN | CBS_DROPDOWN as u32,
             bounds,
             font,
         )?;
-        unsafe { SendMessageW(handle, CB_LIMITTEXT, 80, 0) };
+        unsafe {
+            SendMessageW(handle, CB_LIMITTEXT, 80, 0);
+            SetWindowSubclass(handle, Some(dropdown_proc), 0, 0);
+        }
         Ok(handle)
     }
 
@@ -241,13 +276,14 @@ impl Layout {
         let handle = self.add(
             w!("COMBOBOX"),
             "",
-            WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+            WS_TABSTOP | WS_CLIPCHILDREN | CBS_DROPDOWNLIST as u32,
             bounds,
             font,
         )?;
         for item in items {
             unsafe { SendMessageW(handle, CB_ADDSTRING, 0, wide(item).as_ptr() as isize) };
         }
+        unsafe { SetWindowSubclass(handle, Some(dropdown_proc), 0, 0) };
         Ok(handle)
     }
 
@@ -287,8 +323,223 @@ impl Layout {
     }
 }
 
+unsafe extern "system" fn framed_edit_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if message == WM_NCDESTROY {
+            RemoveWindowSubclass(window, Some(framed_edit_proc), id);
+        }
+        let result = DefSubclassProc(window, message, wparam, lparam);
+        if matches!(message, WM_NCPAINT | WM_SETFOCUS | WM_KILLFOCUS) {
+            let mut bounds = RECT::default();
+            if GetWindowRect(window, &mut bounds) != 0 {
+                let area = RECT {
+                    left: 0,
+                    top: 0,
+                    right: bounds.right - bounds.left,
+                    bottom: bounds.bottom - bounds.top,
+                };
+                let dc = GetWindowDC(window);
+                if !dc.is_null() {
+                    let color = if GetFocus() == window {
+                        ACCENT
+                    } else {
+                        CONTROL_EDGE
+                    };
+                    let old = SetDCBrushColor(dc, color);
+                    FrameRect(dc, &area, GetStockObject(DC_BRUSH));
+                    SetDCBrushColor(dc, old);
+                    ReleaseDC(window, dc);
+                }
+            }
+        }
+        result
+    }
+}
+
+unsafe extern "system" fn dropdown_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        match message {
+            WM_PAINT => {
+                if wparam != 0 {
+                    draw_dropdown(window, wparam as HDC);
+                    return 0;
+                }
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(window, &mut paint);
+                draw_dropdown(window, dc);
+                EndPaint(window, &paint);
+                return 0;
+            }
+            WM_PRINTCLIENT => {
+                draw_dropdown(window, wparam as HDC);
+                return 0;
+            }
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(window, Some(dropdown_proc), id);
+            }
+            _ => {}
+        }
+        let result = DefSubclassProc(window, message, wparam, lparam);
+        if matches!(
+            message,
+            WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_CAPTURECHANGED
+                | CB_SETCURSEL
+                | WM_SETFOCUS
+                | WM_KILLFOCUS
+        ) {
+            InvalidateRect(window, null(), 0);
+        }
+        result
+    }
+}
+
+fn draw_dropdown(window: HWND, dc: HDC) {
+    let mut bounds = RECT::default();
+    let mut info = COMBOBOXINFO {
+        cbSize: size_of::<COMBOBOXINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetClientRect(window, &mut bounds) == 0 || GetComboBoxInfo(window, &mut info) == 0 {
+            return;
+        }
+        let focus = GetFocus();
+        let open = SendMessageW(window, CB_GETDROPPEDSTATE, 0, 0) != 0;
+        let edge = if open || focus == window || focus == info.hwndItem {
+            ACCENT
+        } else {
+            CONTROL_EDGE
+        };
+        let old_color = SetDCBrushColor(dc, PANEL);
+        FillRect(dc, &bounds, GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc, old_color);
+        rounded(dc, &bounds, INPUT, edge, 7);
+        if GetWindowLongW(window, GWL_STYLE) as u32 & CBS_DROPDOWNLIST as u32
+            == CBS_DROPDOWNLIST as u32
+        {
+            let mut label = info.rcItem;
+            label.left += 6;
+            let font = SendMessageW(window, WM_GETFONT, 0, 0) as HFONT;
+            let old_font = SelectObject(dc, font);
+            let old_mode = SetBkMode(dc, TRANSPARENT as i32);
+            let old_text = SetTextColor(dc, TEXT);
+            let text = wide(&get_text(window));
+            DrawTextW(
+                dc,
+                text.as_ptr(),
+                -1,
+                &mut label,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SetTextColor(dc, old_text);
+            SetBkMode(dc, old_mode);
+            SelectObject(dc, old_font);
+        }
+
+        let button = info.rcButton;
+        rounded(dc, &button, ACCENT_SURFACE, ACCENT_SURFACE, 5);
+        let x = (button.left + button.right) / 2;
+        let y = (button.top + button.bottom) / 2;
+        let direction = if open { -1 } else { 1 };
+        let chevron = [
+            POINT {
+                x: x - 4,
+                y: y - 2 * direction,
+            },
+            POINT {
+                x,
+                y: y + 2 * direction,
+            },
+            POINT {
+                x: x + 4,
+                y: y - 2 * direction,
+            },
+        ];
+        let pen = CreatePen(PS_SOLID, 2, ACCENT);
+        if !pen.is_null() {
+            let old = SelectObject(dc, pen);
+            Polyline(dc, chevron.as_ptr(), chevron.len() as i32);
+            SelectObject(dc, old);
+            DeleteObject(pen);
+        }
+    }
+}
+
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_dropdown_draws_an_accent_button_and_keeps_native_selection() {
+        unsafe {
+            let parent = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                300,
+                240,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!parent.is_null());
+            let theme = Theme::new();
+            let combo = Layout::new(parent, true)
+                .profile_box([0, 0, 255, 230], theme.normal)
+                .unwrap();
+            SendMessageW(combo, CB_ADDSTRING, 0, w!("Blue") as isize);
+            SendMessageW(combo, CB_SETCURSEL, 0, 0);
+            assert_eq!(get_text(combo), "Blue");
+            let mode = Layout::new(parent, true)
+                .choices(&["Manuell", "CPU-Kurve"], [0, 40, 150, 100], theme.normal)
+                .unwrap();
+            SendMessageW(mode, CB_SETCURSEL, 1, 0);
+            assert_eq!(get_text(mode), "CPU-Kurve");
+
+            let screen = GetDC(null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, 255, 40);
+            let previous = SelectObject(dc, bitmap);
+            SendMessageW(combo, WM_PRINTCLIENT, dc as usize, 0);
+            let mut info = COMBOBOXINFO {
+                cbSize: size_of::<COMBOBOXINFO>() as u32,
+                ..Default::default()
+            };
+            assert_ne!(GetComboBoxInfo(combo, &mut info), 0);
+            let button = info.rcButton;
+            let button_ink = GetPixel(dc, button.left + 3, (button.top + button.bottom) / 2 + 5);
+            SelectObject(dc, previous);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), screen);
+            DestroyWindow(parent);
+            assert_eq!(button_ink, ACCENT_SURFACE);
+        }
+    }
 }
 
 pub fn set_text(window: HWND, text: &str) {
