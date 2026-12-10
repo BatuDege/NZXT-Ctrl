@@ -3,9 +3,9 @@ use crate::hid::controllers;
 use crate::profiles::Profiles;
 use crate::system_info::Nvidia;
 use crate::ui::{APP_ICON_RESOURCE_ID, FAN_AGENT_PREFERENCE_CHANGED, MAIN_WINDOW_CLASS};
+use crate::windows_startup;
 use std::collections::BTreeMap;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::process::Command;
 use std::ptr::{null, null_mut};
@@ -13,13 +13,9 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError,
-    HWND, LPARAM, LRESULT, POINT, WPARAM,
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
-};
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIM_ADD, NIM_DELETE, NIM_MODIFY,
@@ -29,7 +25,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{PCWSTR, w};
 
 pub const AGENT_ARG: &str = "--fan-agent";
-const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const RUN_VALUE: PCWSTR = w!("NZXT Ctrl Fan Agent");
 const LOCK: PCWSTR = w!(r"Local\NZXTCtrlFanAgent");
 const TRAY_CLASS: PCWSTR = w!("NzxtCtrlFanAgentTray");
@@ -62,23 +57,7 @@ pub fn notify_settings_changed() {
 }
 
 pub fn has_startup_entry() -> io::Result<bool> {
-    let mut size = 0;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            RUN_KEY,
-            RUN_VALUE,
-            RRF_RT_REG_SZ,
-            null_mut(),
-            null_mut(),
-            &mut size,
-        )
-    };
-    match status {
-        ERROR_SUCCESS => Ok(true),
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
-        error => Err(io::Error::from_raw_os_error(error as i32)),
-    }
+    windows_startup::has_entry(RUN_VALUE)
 }
 
 pub fn ensure_running() -> io::Result<()> {
@@ -93,44 +72,11 @@ pub fn ensure_running() -> io::Result<()> {
 }
 
 pub(crate) fn set_startup(enabled: bool) -> io::Result<()> {
-    let status = if enabled {
-        let exe = std::env::current_exe()?;
-        let args = format!("\" {AGENT_ARG}\0");
-        let command: Vec<u16> = std::iter::once(b'"' as u16)
-            .chain(exe.as_os_str().encode_wide())
-            .chain(args.encode_utf16())
-            .collect();
-        // Windows limits Run commands to 260 characters, excluding the terminator.
-        if command.len() > 261 {
-            return Err(io::Error::other(
-                "Der Pfad zu NZXT Ctrl ist zu lang für den Windows-Autostart.",
-            ));
-        }
-        unsafe {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                RUN_KEY,
-                RUN_VALUE,
-                REG_SZ,
-                command.as_ptr().cast(),
-                size_of_val(command.as_slice()) as u32,
-            )
-        }
-    } else {
-        let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE) };
-        if matches!(status, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
-            return Ok(());
-        }
-        status
-    };
-    if status == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "Autostart des Lüfter-Agenten konnte nicht aktualisiert werden. {}",
-            io::Error::from_raw_os_error(status as i32)
-        )))
-    }
+    windows_startup::set_entry(RUN_VALUE, AGENT_ARG, enabled).map_err(|error| {
+        io::Error::other(format!(
+            "Autostart des Lüfter-Agenten konnte nicht aktualisiert werden. {error}"
+        ))
+    })
 }
 
 pub fn run() -> io::Result<()> {

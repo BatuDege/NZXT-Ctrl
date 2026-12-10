@@ -9,6 +9,8 @@ mod hid;
 #[cfg(any(windows, test))]
 mod lighting;
 #[cfg(windows)]
+mod lighting_startup;
+#[cfg(windows)]
 mod profiles;
 #[cfg(windows)]
 mod sensor_service;
@@ -18,6 +20,8 @@ mod system_info;
 mod tray;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod windows_startup;
 
 #[cfg(windows)]
 fn main() {
@@ -41,6 +45,12 @@ fn main() {
         .as_deref()
         .and_then(std::ffi::OsStr::to_str)
     {
+        Some(lighting_startup::ARG) => {
+            if lighting_startup::run().is_err() {
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(tray::ARG) => {
             if let Err(error) = tray::run() {
                 ui::show_startup_error(&std::io::Error::other(error.to_string()));

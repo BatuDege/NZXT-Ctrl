@@ -36,6 +36,10 @@ pub struct Controller {
 }
 
 impl Controller {
+    pub fn lighting_channel_key(&self, channel: u8) -> String {
+        format!("{}/{channel}", self.id)
+    }
+
     pub fn fan_channels(&self) -> u8 {
         if self.product_id == 0x2020 {
             FAN_CHANNELS

@@ -52,6 +52,10 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    pub fn active_lighting(&self) -> Option<&ChannelSettings> {
+        self.active.as_ref().and_then(|name| self.saved.get(name))
+    }
+
     pub fn apply_lighting_on_startup(&self) -> bool {
         self.apply_lighting_on_startup.unwrap_or(true)
     }

@@ -61,6 +61,8 @@ Zwischen zwei Kurvenpunkten berechnet die App den Sollwert linear. Unterhalb und
 
 Beleuchtungsprofile, Kanalnamen und Lüftereinstellungen werden lokal unter `%LOCALAPPDATA%\NZXT-Ctrl\profiles.json` gespeichert. Beim App-Start überträgt NZXT Ctrl das aktive Beleuchtungsprofil an die erkannten Controller. Der Schalter **Profil beim App-Start anwenden** ist standardmäßig eingeschaltet und lässt sich unter **Beleuchtung** dauerhaft ausschalten. NZXT Ctrl wendet gespeicherte Lüftereinstellungen beim Start und nach **Neu suchen** an.
 
+Mit **Profil bei Windows-Anmeldung anwenden** kannst du zusätzlich den Beleuchtungs-Autostart einschalten. Bei jeder Anmeldung überträgt NZXT Ctrl die gespeicherten LED-Einstellungen des aktiven Profils im Hintergrund und beendet sich danach. Der Schalter ist standardmäßig aus.
+
 ## Tests
 
 ```powershell

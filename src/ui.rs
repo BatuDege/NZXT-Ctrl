@@ -6,6 +6,7 @@ use crate::tray::{client as battery_tray, system::SystemIcon};
 
 use crate::hid::{Controller, controllers};
 use crate::lighting::Color;
+use crate::lighting_startup;
 use crate::profiles::{ChannelSettings, Profiles, Setting};
 use crate::system_info::{Details, Monitor, READINGS_READY, Readings};
 use fan::{FanEditor, FanOverview, FanPoll, FanRow};
@@ -35,9 +36,9 @@ pub(crate) const FAN_AGENT_PREFERENCE_CHANGED: u32 = WM_APP + 3;
 const BRIGHTNESS_DELAY_MS: u32 = 350;
 const FAN_TIMER_ID: usize = 1;
 const FAN_TIMER_TICK_MS: u32 = 150;
-const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 162];
-const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 162];
-const DEVICES_TOP: i32 = 314;
+const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 204];
+const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 204];
+const DEVICES_TOP: i32 = 356;
 const SIDEBAR_WIDTH: i32 = 176;
 const FAN_AGENT_PANEL: [i32; 4] = [24, 98, 876, 76];
 const FAN_TOP: i32 = 190;
@@ -159,7 +160,7 @@ impl Group {
                 if port.is_some_and(<[u8]>::is_empty) {
                     continue;
                 }
-                let key = format!("{}/{}", device.id, channel);
+                let key = device.lighting_channel_key(channel);
                 layout.label(
                     &format!("RGB {channel:02}"),
                     [48, row_y + 7, 75, 24],
@@ -331,6 +332,7 @@ struct Toolbar {
     active_profile: HWND,
     profile_state: HWND,
     startup_lighting_toggle: HWND,
+    windows_lighting_toggle: HWND,
     rgb_scope: HWND,
     rgb_devices: HWND,
     load: HWND,
@@ -441,6 +443,13 @@ impl Toolbar {
         )?;
         let startup_lighting_toggle =
             lighting_layout.button("An", [414, 213, 100, 34], theme.normal, false)?;
+        let windows_lighting_label = lighting_layout.label(
+            "Profil bei Windows-Anmeldung anwenden",
+            [44, 262, 350, 22],
+            theme.normal,
+        )?;
+        let windows_lighting_toggle =
+            lighting_layout.button("Aus", [414, 255, 100, 34], theme.normal, false)?;
         let channels =
             lighting_layout.label("Alle Controller", [568, 109, 304, 20], theme.small)?;
         let color =
@@ -463,6 +472,8 @@ impl Toolbar {
             profile_state,
             startup_lighting_label,
             startup_lighting_toggle,
+            windows_lighting_label,
+            windows_lighting_toggle,
             rgb_scope,
             load,
             save,
@@ -504,6 +515,7 @@ impl Toolbar {
             active_profile,
             profile_state,
             startup_lighting_toggle,
+            windows_lighting_toggle,
             rgb_scope,
             rgb_devices,
             load,
@@ -611,12 +623,7 @@ impl Window {
                 )),
             ),
         };
-        let draft = profiles
-            .active
-            .as_ref()
-            .and_then(|name| profiles.saved.get(name))
-            .cloned()
-            .unwrap_or_default();
+        let draft = profiles.active_lighting().cloned().unwrap_or_default();
         Self {
             toolbar: OnceCell::new(),
             groups: RefCell::new(Vec::new()),
@@ -1517,6 +1524,17 @@ impl Window {
                 });
                 return Ok(());
             }
+            if source == toolbar.windows_lighting_toggle {
+                let enabled = !lighting_startup::has_startup_entry()?;
+                lighting_startup::set_startup(enabled)?;
+                native::update_power(source, enabled);
+                self.status(if enabled {
+                    "Beleuchtungs-Autostart aktiviert."
+                } else {
+                    "Beleuchtungs-Autostart deaktiviert."
+                });
+                return Ok(());
+            }
             if source == toolbar.load {
                 return self.load_profile(parent, toolbar);
             }
@@ -1956,6 +1974,12 @@ unsafe extern "system" fn window_proc(
                         state.status(&format!(
                             "Lüfter-Agent konnte nicht gestartet werden. {error}"
                         ));
+                    }
+                    match lighting_startup::has_startup_entry() {
+                        Ok(enabled) => {
+                            native::update_power(toolbar.windows_lighting_toggle, enabled)
+                        }
+                        Err(error) => state.status(&format!("Beleuchtungs-Autostart: {error}")),
                     }
                     return 0;
                 }
