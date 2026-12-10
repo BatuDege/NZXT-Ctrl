@@ -47,6 +47,7 @@ const MOUSE_PANEL: [i32; 4] = [24, 98, CARD_WIDTH, 268];
 
 struct Row {
     top: i32,
+    height: i32,
     key: String,
     channel: u8,
     name: HWND,
@@ -196,6 +197,7 @@ impl Group {
                 let power = layout.button("An", [767, center, 109, 34], theme.normal, false)?;
                 let row = Row {
                     top: row_y,
+                    height: if port.is_some() { 58 } else { 41 },
                     key,
                     channel,
                     name,
@@ -209,8 +211,8 @@ impl Group {
                     brightness_due: Cell::new(None),
                 };
                 row.show(draft.get(&row.key).copied().unwrap_or_default());
+                row_y += row.height + 8;
                 rows.push(row);
-                row_y += if port.is_some() { 58 } else { 44 };
             }
             if rows.is_empty() {
                 layout.label(
@@ -242,9 +244,8 @@ impl Group {
                 fan_layout.label(device.name, [88, fan_y + 18, 310, 29], theme.heading)?;
                 let mut row_y = fan_y + 60;
                 fan_layout.label("Kanal", [44, row_y, 42, 20], theme.small)?;
-                fan_layout.label("Name", [94, row_y, 98, 20], theme.small)?;
-                fan_layout.label("U/min · PWM", [202, row_y, 116, 20], theme.small)?;
-                fan_layout.label("Modus", [322, row_y, 78, 20], theme.small)?;
+                fan_layout.label("U/min · PWM", [106, row_y, 184, 20], theme.small)?;
+                fan_layout.label("Modus", [302, row_y, 90, 20], theme.small)?;
                 row_y += 24;
                 for channel in 1..=fan_channels {
                     fans.push(FanRow::create(
@@ -255,7 +256,7 @@ impl Group {
                         row_y,
                         profiles,
                     )?);
-                    row_y += 38;
+                    row_y += fan::ROW_HEIGHT;
                 }
                 fan_height = row_y - fan_y + 6;
             }
@@ -1743,6 +1744,15 @@ impl Window {
                     native::draw_panel(dc, x + 24, top, fan::LIST_WIDTH, panel.fan_height);
                     native::draw_controller_icon(dc, x + 44, top + 14, 34);
                     native::draw_divider(dc, x + 44, top + 51, fan::LIST_WIDTH - 40);
+                    for row in &panel.fans {
+                        native::draw_panel(
+                            dc,
+                            x + 34,
+                            row.top - scroll - 3,
+                            fan::LIST_WIDTH - 20,
+                            fan::ROW_HEIGHT - 8,
+                        );
+                    }
                 }
             }
             self.paint_fan_editor(dc);
@@ -1762,8 +1772,14 @@ impl Window {
                 native::draw_panel(dc, x + 24, top, CARD_WIDTH, group.height);
                 native::draw_controller_icon(dc, x + 48, top + 18, 38);
                 native::draw_divider(dc, x + 48, top + 72, CARD_WIDTH - 48);
-                for row in group.rows.iter().skip(1) {
-                    native::draw_divider(dc, x + 48, row.top - scroll - 8, CARD_WIDTH - 48);
+                for row in &group.rows {
+                    native::draw_panel(
+                        dc,
+                        x + 34,
+                        row.top - scroll - 3,
+                        CARD_WIDTH - 20,
+                        row.height,
+                    );
                 }
             }
         }

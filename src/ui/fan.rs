@@ -15,6 +15,7 @@ const FAN_READ_INTERVAL: Duration = Duration::from_secs(3);
 const TEMPERATURE_MAX_AGE: Duration = Duration::from_secs(12);
 
 pub(super) const LIST_WIDTH: i32 = 388;
+pub(super) const ROW_HEIGHT: i32 = 80;
 const EDITOR_PANEL: [i32; 4] = [428, super::FAN_TOP, 472, 465];
 
 fn mode_label(mode: FanMode) -> &'static str {
@@ -26,6 +27,7 @@ fn mode_label(mode: FanMode) -> &'static str {
 }
 
 pub(super) struct FanRow {
+    pub top: i32,
     pub channel: u8,
     pub key: String,
     pub name: HWND,
@@ -57,21 +59,23 @@ impl FanRow {
             theme.normal,
             false,
         )?;
+        layout.label("Name", [44, y + 39, 44, 21], theme.small)?;
         let name = layout.framed_edit(
             profiles.names.get(&key).map(String::as_str).unwrap_or(""),
-            [94, y + 2, 98, 26],
+            [94, y + 35, 298, 28],
             theme.normal,
             false,
         )?;
         let placeholder = native::wide(&format!("Lüfter {channel:02}"));
         unsafe { SendMessageW(name, EM_SETCUEBANNER, 0, placeholder.as_ptr() as isize) };
-        let status = layout.label("—", [202, y + 5, 116, 22], theme.small)?;
+        let status = layout.label("—", [106, y + 5, 184, 22], theme.small)?;
         let mode = layout.label(
             settings.map_or("—", |value| mode_label(value.mode)),
-            [322, y + 5, 78, 22],
+            [302, y + 5, 90, 22],
             theme.small,
         )?;
         Ok(Self {
+            top: y,
             channel,
             key,
             name,
