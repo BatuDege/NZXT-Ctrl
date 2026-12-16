@@ -3,6 +3,7 @@ mod native;
 mod picker;
 mod system;
 use crate::tray::{client as battery_tray, system::SystemIcon};
+pub(crate) use system::{install_cpu_sensors, uninstall_sensor_service};
 
 use crate::hid::{Controller, controllers};
 use crate::lighting::Color;

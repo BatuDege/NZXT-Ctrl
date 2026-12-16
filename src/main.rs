@@ -63,11 +63,26 @@ fn main() {
             }
             return;
         }
+        Some("--setup-install-sensors") => {
+            std::process::exit(sensor_setup_exit_code(ui::install_cpu_sensors()));
+        }
+        Some("--setup-uninstall-sensor-service") => {
+            std::process::exit(sensor_setup_exit_code(ui::uninstall_sensor_service()));
+        }
         _ => {}
     }
     if let Err(error) = ui::run() {
         ui::show_startup_error(&error);
     }
+}
+
+#[cfg(windows)]
+fn sensor_setup_exit_code(child: std::io::Result<std::process::Child>) -> i32 {
+    child
+        .and_then(|mut child| child.wait())
+        .ok()
+        .and_then(|status| status.code())
+        .unwrap_or(1)
 }
 
 #[cfg(not(windows))]

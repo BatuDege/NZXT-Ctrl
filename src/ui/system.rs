@@ -177,10 +177,6 @@ pub fn sensor_setup_label(details: &Details) -> Option<&'static str> {
 }
 
 pub fn install_cpu_sensors() -> io::Result<Child> {
-    let system_root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| io::Error::other("Windows-Verzeichnis nicht gefunden."))?;
-    let powershell =
-        PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     // Keep the release URL and the SHA-256 from the official release assets in sync.
     let pawnio = r#"
         $ErrorActionPreference = 'Stop'
@@ -207,13 +203,25 @@ pub fn install_cpu_sensors() -> io::Result<Child> {
         .to_str()
         .ok_or_else(|| io::Error::other("Der Programmpfad enthält ungültige Zeichen."))?
         .replace('\'', "''");
+    run_sensor_setup(pawnio, &format!("-SourceExe '{source}'"))
+}
+
+pub fn uninstall_sensor_service() -> io::Result<Child> {
+    run_sensor_setup("", "-Uninstall")
+}
+
+fn run_sensor_setup(before_elevation: &str, service_args: &str) -> io::Result<Child> {
+    let system_root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::other("Windows-Verzeichnis nicht gefunden."))?;
+    let powershell =
+        PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let service = include_str!("../../integration/install-sensor-service.ps1");
-    let service = format!("try {{ & {{\n{service}\n}} -SourceExe '{source}' }} catch {{ exit 1 }}");
+    let service = format!("try {{ & {{\n{service}\n}} {service_args} }} catch {{ exit 1 }}");
     let service = service.replace('\'', "''");
     let script = format!(
         r#"
         $ErrorActionPreference = 'Stop'
-        & {{ {pawnio} }}
+        & {{ {before_elevation} }}
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('{service}'))
         $setup = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         exit $setup.ExitCode

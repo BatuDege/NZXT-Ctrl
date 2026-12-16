@@ -35,6 +35,18 @@ cargo build --release --locked
 .\target\release\NZXT-Ctrl.exe
 ```
 
+### Windows-Setup bauen
+
+Installiere zusätzlich [Inno Setup 6](https://jrsoftware.org/inno-setup/downloads) und führe im Projektordner folgenden Befehl aus.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integration\build-setup.ps1
+```
+
+Die Datei `target\installer\NZXT-Ctrl-Setup.exe` installiert die App unter Windows x64 für das aktuelle Konto. Im Assistenten kannst du PawnIO und den NZXT Ctrl Sensordienst als Zusatzkomponenten auswählen. Falls PawnIO fehlt, lädt das Setup den Treiber herunter. Windows fragt für die Einrichtung der Zusatzkomponenten nach Administratorrechten.
+
+Über **Einstellungen → Apps → Installierte Apps** kannst du NZXT Ctrl deinstallieren. Der Assistent beendet dabei die installierte App und ihren Lüfter-Agenten. Er fragt separat nach dem Sensordienst, nach PawnIO und nach den lokalen Profilen. Wenn du den Sensordienst behältst, bleibt auch sein benötigter PawnIO-Treiber installiert. Andere Programme können PawnIO ebenfalls verwenden. Die Profile unter `%LOCALAPPDATA%\NZXT-Ctrl` werden nur nach Bestätigung gelöscht.
+
 ### Hardware-Sensoren
 
 Auf unterstützten Intel-x64-Prozessoren liest der **NZXT Ctrl Sensor Service** die CPU-Pakettemperatur und die RAPL-Paketenergie über den installierten [PawnIO-Treiber](https://pawnio.eu/) und das mitgelieferte, signierte IntelMSR-Modul. Die mittlere Paketleistung wird aus zwei Energiemessungen berechnet. Der Dienst startet automatisch mit Windows. Die Desktop-App und der Lüfter-Agent lesen seine Messwerte mit normalen Benutzerrechten. Fehlt die Temperatur der aktiven CPU- oder GPU-Kurve, fordert der Agent für diesen Kanal 100 % an.

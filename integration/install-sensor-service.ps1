@@ -2,7 +2,7 @@ param([switch]$Uninstall, [string]$SourceExe)
 
 $ErrorActionPreference = 'Stop'
 $name = 'NZXTCtrlSensors'
-$source = if ($SourceExe) { $SourceExe } else {
+$source = if ($SourceExe) { $SourceExe } elseif (-not $Uninstall) {
     Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release\NZXT-Ctrl.exe'
 }
 if (-not $Uninstall -and -not (Test-Path -LiteralPath $source -PathType Leaf)) {
