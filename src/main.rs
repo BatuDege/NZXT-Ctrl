@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod battery_agent;
+#[cfg(windows)]
 mod fan_agent;
 #[cfg(any(windows, test))]
 mod fans;
@@ -45,21 +47,27 @@ fn main() {
         .as_deref()
         .and_then(std::ffi::OsStr::to_str)
     {
+        Some(battery_agent::ARG) => {
+            if battery_agent::run().is_err() {
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(lighting_startup::ARG) => {
             if lighting_startup::run().is_err() {
                 std::process::exit(1);
             }
             return;
         }
-        Some(tray::ARG) => {
-            if let Err(error) = tray::run() {
+        Some("--demo-history") => {
+            if let Err(error) = tray::run_history_demo() {
                 ui::show_startup_error(&std::io::Error::other(error.to_string()));
             }
             return;
         }
-        Some("--demo-history") => {
-            if let Err(error) = tray::run_history_demo() {
-                ui::show_startup_error(&std::io::Error::other(error.to_string()));
+        Some("--open-mouse") => {
+            if let Err(error) = ui::run(true) {
+                ui::show_startup_error(&error);
             }
             return;
         }
@@ -71,7 +79,7 @@ fn main() {
         }
         _ => {}
     }
-    if let Err(error) = ui::run() {
+    if let Err(error) = ui::run(false) {
         ui::show_startup_error(&error);
     }
 }

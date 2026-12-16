@@ -1,12 +1,21 @@
 use super::{battery::BatteryStatus, settings};
 use std::collections::VecDeque;
 use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 pub const WINDOW_SECONDS: u64 = 24 * 60 * 60;
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const MIN_DISCHARGE_SECONDS: u64 = 15 * 60;
 const MIN_DISCHARGE_POINTS: i32 = 3;
+
+fn history_path() -> io::Result<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA fehlt"))?;
+    Ok(PathBuf::from(base)
+        .join("NZXT-Ctrl")
+        .join("Battery-history.txt"))
+}
 
 pub fn timestamp() -> u64 {
     SystemTime::now()
@@ -15,6 +24,7 @@ pub fn timestamp() -> u64 {
         .as_secs()
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sample {
     pub time: u64,
     pub percentage: u16,
@@ -35,22 +45,39 @@ impl Sample {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct History {
     pub samples: VecDeque<Sample>,
+    #[serde(skip)]
     last_save: Option<Instant>,
+    #[serde(skip)]
     continuous: bool,
+    #[serde(skip)]
     dirty: bool,
 }
 
 impl History {
+    pub fn samples_in_window(&self, now: u64) -> impl Iterator<Item = &Sample> + Clone {
+        let start = now.saturating_sub(WINDOW_SECONDS);
+        self.samples
+            .iter()
+            .filter(move |sample| (start..=now).contains(&sample.time))
+    }
+
     pub fn load() -> io::Result<Self> {
-        let contents =
-            match std::fs::read_to_string(settings::data_directory()?.join("history.txt")) {
-                Ok(contents) => contents,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-                Err(error) => return Err(error),
-            };
+        let (contents, dirty) = match std::fs::read_to_string(history_path()?) {
+            Ok(contents) => (contents, false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match std::fs::read_to_string(settings::data_directory()?.join("history.txt")) {
+                    Ok(contents) => (contents, true),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Ok(Self::default());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
         let now = timestamp();
         Ok(Self {
             samples: contents
@@ -58,6 +85,7 @@ impl History {
                 .filter_map(Sample::parse)
                 .filter(|sample| (now.saturating_sub(WINDOW_SECONDS)..=now).contains(&sample.time))
                 .collect(),
+            dirty,
             ..Self::default()
         })
     }
@@ -162,11 +190,15 @@ impl History {
                 sample.time, sample.percentage, sample.charging, sample.continues
             );
         }
-        let directory = settings::data_directory()?;
-        std::fs::create_dir_all(&directory)?;
-        let temporary = directory.join("history.tmp");
-        std::fs::write(&temporary, contents)?;
-        std::fs::rename(temporary, directory.join("history.txt"))?;
+        let path = history_path()?;
+        std::fs::create_dir_all(path.parent().expect("history path has a parent"))?;
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        let result =
+            std::fs::write(&temporary, contents).and_then(|()| std::fs::rename(&temporary, &path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(temporary);
+        }
+        result?;
         self.dirty = false;
         Ok(())
     }

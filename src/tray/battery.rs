@@ -7,7 +7,7 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::{HIDP_CAPS, HidD_FlushQue
 const CHARGING_FLAG: u8 = 0x01;
 const RESPONSE_TIMEOUT: Duration = Duration::from_millis(750);
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct BatteryStatus {
     pub percentage: u16,
     pub voltage_mv: u16,

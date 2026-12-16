@@ -6,13 +6,14 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::core::GUID;
 
 pub const TRAY_GUID: u128 = 0xc2aa1515_0da8_48f2_b889_9876d757d742;
+pub const WARNING_GUID: u128 = 0x7d8cb830_9284_44a0_93e4_2d121eef61b6;
 
-pub fn notify_low_battery(tray: &TrayIcon, percent: u16) -> bool {
+pub fn notify_low_battery(tray: &TrayIcon, guid: u128, percent: u16) -> bool {
     let mut data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: tray.window_handle(),
         uFlags: NIF_GUID | NIF_INFO,
-        guidItem: GUID::from_u128(TRAY_GUID),
+        guidItem: GUID::from_u128(guid),
         dwInfoFlags: NIIF_WARNING,
         ..Default::default()
     };

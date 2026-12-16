@@ -1,7 +1,7 @@
 use super::fan::FanOverview;
 use super::native::{self, Layout, Theme, set_text, wide};
 use crate::system_info::{Details, Readings};
-use crate::tray::client::Battery;
+use crate::tray::Battery;
 use std::cell::Cell;
 use std::io::{self, Write};
 use std::os::windows::process::CommandExt;
@@ -25,6 +25,7 @@ pub(super) struct Sections {
     expanded: Cell<[bool; 3]>,
     setup_layout: Layout,
     pub install: HWND,
+    pub reinstall: HWND,
 }
 
 impl Sections {
@@ -54,12 +55,19 @@ impl Sections {
             theme.normal,
             false,
         )?;
+        let reinstall = setup_layout.button(
+            "PawnIO neu installieren",
+            [402, HEADER_HEIGHT + 22, 240, 34],
+            theme.normal,
+            false,
+        )?;
         setup_layout.show(false);
         Ok(Self {
             headers,
             expanded: Cell::new([false; 3]),
             setup_layout,
             install,
+            reinstall,
         })
     }
 
@@ -177,10 +185,28 @@ pub fn sensor_setup_label(details: &Details) -> Option<&'static str> {
 }
 
 pub fn install_cpu_sensors() -> io::Result<Child> {
+    setup_cpu_sensors(false)
+}
+
+pub(super) fn setup_cpu_sensors(reinstall: bool) -> io::Result<Child> {
+    let pawnio = pawnio_setup_script(reinstall);
+    let source = std::env::current_exe()?;
+    let source = source
+        .to_str()
+        .ok_or_else(|| io::Error::other("Der Programmpfad enthält ungültige Zeichen."))?
+        .replace('\'', "''");
+    run_sensor_setup(&pawnio, &format!("-SourceExe '{source}'"))
+}
+
+fn pawnio_setup_script(reinstall: bool) -> String {
+    let check = if reinstall {
+        ""
+    } else {
+        "if (Get-Service -Name PawnIO -ErrorAction SilentlyContinue) { return }"
+    };
     // Keep the release URL and the SHA-256 from the official release assets in sync.
     let pawnio = r#"
         $ErrorActionPreference = 'Stop'
-        if (Get-Service -Name PawnIO -ErrorAction SilentlyContinue) { return }
         $folder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $folder | Out-Null
         try {
@@ -198,12 +224,7 @@ pub fn install_cpu_sensors() -> io::Result<Child> {
             [IO.Directory]::Delete($folder)
         }
     "#;
-    let source = std::env::current_exe()?;
-    let source = source
-        .to_str()
-        .ok_or_else(|| io::Error::other("Der Programmpfad enthält ungültige Zeichen."))?
-        .replace('\'', "''");
-    run_sensor_setup(pawnio, &format!("-SourceExe '{source}'"))
+    format!("{check}\n{pawnio}")
 }
 
 pub fn uninstall_sensor_service() -> io::Result<Child> {
@@ -515,7 +536,7 @@ fn paint_sensors(dc: HDC, theme: &Theme, x: i32, top: i32, detail: &Details) {
             dc,
             theme.small,
             native::MUTED,
-            [x + 100, y, 526, 24],
+            [x + 100, y, 292, 24],
             DT_LEFT,
             status,
         );
@@ -644,6 +665,15 @@ mod tests {
         assert_eq!(fan_gpu_status(&details), "Keine Sensordaten");
         details.hardware.gpu_temperature = Some(56.5);
         assert_eq!(fan_gpu_status(&details), "Verfügbar · 56.5 °C");
+    }
+
+    #[test]
+    fn reinstall_runs_verified_installer_even_with_registered_driver() {
+        assert!(pawnio_setup_script(false).contains("{ return }"));
+        let script = pawnio_setup_script(true);
+        assert!(!script.contains("{ return }"));
+        assert!(script.contains("Get-FileHash"));
+        assert!(script.contains("Start-Process -FilePath $installer"));
     }
 
     #[test]

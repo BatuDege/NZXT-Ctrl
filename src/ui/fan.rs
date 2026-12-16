@@ -54,24 +54,23 @@ impl FanRow {
             .copied()
             .filter(|value| value.valid());
         let select = layout.button(
-            &format!("{channel:02}"),
-            [44, y, 42, 30],
+            &format!("Kanal {channel:02}"),
+            [44, y, 94, 30],
             theme.normal,
             false,
         )?;
-        layout.label("Name", [44, y + 39, 44, 21], theme.small)?;
         let name = layout.framed_edit(
             profiles.names.get(&key).map(String::as_str).unwrap_or(""),
-            [94, y + 35, 298, 28],
+            [150, y, 242, 30],
             theme.normal,
             false,
         )?;
         let placeholder = native::wide(&format!("Lüfter {channel:02}"));
         unsafe { SendMessageW(name, EM_SETCUEBANNER, 0, placeholder.as_ptr() as isize) };
-        let status = layout.label("—", [106, y + 5, 184, 22], theme.small)?;
+        let status = layout.label("—", [150, y + 36, 242, 22], theme.small)?;
         let mode = layout.label(
-            settings.map_or("—", |value| mode_label(value.mode)),
-            [302, y + 5, 90, 22],
+            settings.map_or("Kein Modus", |value| mode_label(value.mode)),
+            [48, y + 36, 98, 22],
             theme.small,
         )?;
         Ok(Self {
@@ -133,14 +132,14 @@ impl FanEditor {
         let [x, y, ..] = EDITOR_PANEL;
         let title = layout.label("", [x + 20, y + 16, 432, 29], theme.heading)?;
         let target = layout.label("", [x + 20, y + 49, 432, 24], theme.small)?;
-        layout.label("Steuerung", [x + 20, y + 88, 85, 24], theme.normal)?;
+        layout.label("Modus", [x + 20, y + 88, 85, 24], theme.normal)?;
         let mode = layout.choices(
             &["Manuell", "CPU-Kurve", "GPU-Kurve"],
-            [x + 114, y + 84, 150, 120],
+            [x + 128, y + 84, 180, 120],
             theme.normal,
         )?;
-        manual_layout.label("Sollwert (%)", [x + 20, y + 134, 92, 24], theme.normal)?;
-        let duty = manual_layout.framed_edit("", [x + 114, y + 130, 62, 28], theme.normal, true)?;
+        manual_layout.label("Sollwert (%)", [x + 20, y + 134, 104, 24], theme.normal)?;
+        let duty = manual_layout.framed_edit("", [x + 128, y + 130, 62, 28], theme.normal, true)?;
         curve_layout.label("Temperatur (°C)", [x + 20, y + 381, 113, 24], theme.small)?;
         curve_layout.label("Sollwert (%)", [x + 20, y + 417, 113, 24], theme.small)?;
         let mut points = [(std::ptr::null_mut(), std::ptr::null_mut()); 4];
@@ -156,7 +155,7 @@ impl FanEditor {
                 curve_layout.framed_edit("", [left, y + 414, 65, 30], theme.normal, true)?,
             );
         }
-        let apply = layout.button("Setzen", [x + 344, y + 79, 108, 34], theme.normal, true)?;
+        let apply = layout.button("Speichern", [x + 328, y + 79, 124, 34], theme.normal, true)?;
         let editor = Self {
             layout,
             manual_layout,
@@ -289,8 +288,12 @@ impl FanEditor {
                 (mode, temperature) => {
                     let sensor = if mode == FanMode::Cpu { "CPU" } else { "GPU" };
                     match temperature {
-                        Some(temp) => format!("{sensor} {temp:.1} °C · Sollwert {duty} %"),
-                        None => format!("{sensor}-Temperatur fehlt · {duty} % angefordert"),
+                        Some(temp) => {
+                            format!("Gespeichert · {sensor} {temp:.1} °C · Sollwert {duty} %")
+                        }
+                        None => {
+                            format!("Gespeichert · {sensor}-Temperatur fehlt · Sollwert {duty} %")
+                        }
                     }
                 }
             }
@@ -566,6 +569,7 @@ impl Window {
         let x = x + self.left.get();
         let y = y - self.scroll.get();
         native::draw_panel(dc, x, y, width, height);
+        native::draw_divider(dc, x + 20, y + 74, width - 40);
         if editor.selected_mode() == FanMode::Manual {
             return;
         }
@@ -667,7 +671,9 @@ impl Window {
             };
             for (index, fan) in group.fans.iter().enumerate() {
                 let text = match &result.status {
-                    Ok(status) => format!("{} · {} %", status[index].rpm, status[index].duty),
+                    Ok(status) => {
+                        format!("{} U/min · PWM {} %", status[index].rpm, status[index].duty)
+                    }
                     Err(error) if error.raw_os_error() == Some(32) => "USB belegt".into(),
                     Err(_) => "Nicht verfügbar".into(),
                 };

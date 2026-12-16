@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 pub const INTERVAL_SECONDS: std::ops::RangeInclusive<u64> = 5..=300;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     pub warning_percent: u16,
     pub interval_seconds: u64,

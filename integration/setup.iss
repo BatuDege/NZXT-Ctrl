@@ -180,6 +180,7 @@ begin
   end;
   if CurUninstallStep = usPostUninstall then
   begin
+    RemoveAppStartupEntry('NZXT Ctrl Battery Agent');
     RemoveAppStartupEntry('NZXT Ctrl Fan Agent');
     RemoveAppStartupEntry('NZXT Ctrl Lighting');
     if not UninstallSilent then

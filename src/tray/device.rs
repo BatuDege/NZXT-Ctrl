@@ -3,7 +3,7 @@ use crate::hid::{hid_interfaces, open_path};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::*;
 use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 
@@ -12,10 +12,11 @@ pub struct MonitorState {
     pub error: Option<String>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Reading {
     pub battery: BatteryStatus,
-    pub connection: &'static str,
-    pub measured_at: Instant,
+    pub connection: String,
+    pub measured_at: u64,
 }
 
 const VENDOR_ID: u16 = 0x1E71;
@@ -123,7 +124,7 @@ pub fn start_monitor(
     commands: Receiver<MonitorCommand>,
     mut interval: Duration,
     wake_ui: impl Fn() + Send + 'static,
-) {
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut active = None;
         let mut retry_delay = INITIAL_RETRY_DELAY;
@@ -132,8 +133,8 @@ pub fn start_monitor(
             let reading =
                 read_connected(&mut active, &mut errors).map(|(battery, connection)| Reading {
                     battery,
-                    connection,
-                    measured_at: Instant::now(),
+                    connection: connection.to_owned(),
+                    measured_at: super::history::timestamp(),
                 });
             let delay = poll_delay(reading.is_some(), interval, &mut retry_delay);
             let state = MonitorState {
@@ -161,7 +162,7 @@ pub fn start_monitor(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
-    });
+    })
 }
 
 fn poll_delay(connected: bool, interval: Duration, retry_delay: &mut Duration) -> Duration {
