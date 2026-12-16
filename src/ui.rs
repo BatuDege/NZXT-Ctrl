@@ -191,8 +191,7 @@ impl Group {
                 let swatch = layout.button("", [470, center, 131, 34], theme.normal, false)?;
                 let dim = layout.button("−", [618, center + 2, 29, 30], theme.normal, false)?;
                 let brightness =
-                    layout.framed_edit("", [651, center + 3, 51, 28], theme.normal, true)?;
-                layout.label("%", [706, center + 7, 17, 23], theme.small)?;
+                    layout.framed_edit("", [651, center + 3, 73, 28], theme.normal, true)?;
                 let brighten =
                     layout.button("+", [728, center + 2, 29, 30], theme.normal, false)?;
                 let power = layout.button("An", [767, center, 109, 34], theme.normal, false)?;
@@ -231,7 +230,7 @@ impl Group {
                     ("Port", 48, 75),
                     ("Kanalname und Zubehör", 138, 310),
                     ("Farbe", 470, 131),
-                    ("Helligkeit", 618, 139),
+                    ("Helligkeit (%)", 618, 139),
                     ("An / Aus", 767, 109),
                 ] {
                     layout.label(title, [x, y + 84, width, 20], theme.small)?;
