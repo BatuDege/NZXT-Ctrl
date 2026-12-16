@@ -141,6 +141,29 @@ impl Sections {
     }
 }
 
+pub fn fan_gpu_status(details: &Details) -> String {
+    if details.hardware_sampled.is_none() {
+        "Sensor wird geprüft …".into()
+    } else if let Some(temp) = details.hardware.gpu_temperature {
+        format!("Verfügbar · {temp:.1} °C")
+    } else {
+        "Keine Sensordaten".into()
+    }
+}
+
+pub fn fan_sensor_status(details: &Details, installing: bool) -> String {
+    if installing {
+        "Einrichtung läuft · Windows-Abfragen bestätigen".into()
+    } else if details.hardware_sampled.is_none() {
+        "Sensor wird geprüft …".into()
+    } else if let Some(temp) = details.hardware.cpu_temperature {
+        format!("Verfügbar · {temp:.1} °C")
+    } else {
+        let reason = cpu_sensor_status(details);
+        format!("{reason} · CPU-Kurven nutzen 100 % als Ersatz")
+    }
+}
+
 pub fn sensor_setup_label(details: &Details) -> Option<&'static str> {
     if details.pawnio_missing {
         Some("PawnIO installieren")
@@ -603,6 +626,35 @@ mod tests {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     use windows_sys::core::w;
+
+    #[test]
+    fn fan_gpu_status_is_independent_of_cpu_setup() {
+        let mut details = Details::default();
+        assert_eq!(fan_gpu_status(&details), "Sensor wird geprüft …");
+        details.hardware_sampled = Some(std::time::Instant::now());
+        details.pawnio_missing = true;
+        assert_eq!(fan_gpu_status(&details), "Keine Sensordaten");
+        details.hardware.gpu_temperature = Some(56.5);
+        assert_eq!(fan_gpu_status(&details), "Verfügbar · 56.5 °C");
+    }
+
+    #[test]
+    fn fan_sensor_setup_tracks_missing_driver_installation_and_temperature() {
+        let mut details = Details::default();
+        assert_eq!(fan_sensor_status(&details, false), "Sensor wird geprüft …");
+        details.hardware_sampled = Some(std::time::Instant::now());
+        details.pawnio_missing = true;
+        details.cpu_sensor_note = Some("Dienst fehlt");
+        assert_eq!(sensor_setup_label(&details), Some("PawnIO installieren"));
+        assert!(fan_sensor_status(&details, false).starts_with("PawnIO fehlt"));
+        assert!(fan_sensor_status(&details, true).starts_with("Einrichtung läuft"));
+        details.pawnio_missing = false;
+        assert!(fan_sensor_status(&details, false).starts_with("Dienst fehlt"));
+        details.cpu_sensor_note = None;
+        details.hardware.cpu_temperature = Some(42.0);
+        assert_eq!(sensor_setup_label(&details), None);
+        assert_eq!(fan_sensor_status(&details, false), "Verfügbar · 42.0 °C");
+    }
 
     #[test]
     fn opening_details_moves_following_headers_and_closing_reclaims_space() {

@@ -499,22 +499,6 @@ pub(super) struct FanPoll {
 }
 
 impl Window {
-    pub(super) fn needs_fan_temperatures(&self) -> bool {
-        self.toolbar.get().is_some_and(|toolbar| {
-            !toolbar.fan_editor.selected.get().is_null()
-                && toolbar.fan_editor.selected_mode() != FanMode::Manual
-        }) || self
-            .groups
-            .borrow()
-            .iter()
-            .flat_map(|group| &group.fans)
-            .any(|fan| {
-                fan.settings
-                    .get()
-                    .is_some_and(|settings| settings.mode != FanMode::Manual)
-            })
-    }
-
     fn fan_temperature(&self, settings: FanSettings) -> Option<f64> {
         let details = self.details.borrow();
         details

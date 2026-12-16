@@ -47,6 +47,21 @@ pub fn is_running() -> bool {
     true
 }
 
+pub fn running_status() -> &'static str {
+    let cpu = crate::sensor_service::read_cpu();
+    if cpu.temperature.is_some() {
+        "Läuft · CPU-Temperatur verfügbar"
+    } else if crate::sensor_service::pawnio_missing() {
+        "Eingeschränkt · PawnIO fehlt"
+    } else {
+        match cpu.note {
+            Some("Dienst fehlt") => "Eingeschränkt · Sensordienst fehlt",
+            Some("PawnIO-Fehler") => "Eingeschränkt · PawnIO-Fehler",
+            _ => "Eingeschränkt · Kein CPU-Messwert",
+        }
+    }
+}
+
 pub fn notify_settings_changed() {
     unsafe {
         let window = FindWindowW(TRAY_CLASS, null());
@@ -288,7 +303,10 @@ fn show_icon(window: HWND) {
         if data.hIcon.is_null() {
             data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
         }
-        copy_text(&mut data.szTip, "NZXT Ctrl – Lüfter-Agent läuft");
+        copy_text(
+            &mut data.szTip,
+            &format!("NZXT Ctrl – Lüfter-Agent\n{}", running_status()),
+        );
         // Re-add the icon if Explorer started or restarted since the previous poll.
         if Shell_NotifyIconW(NIM_MODIFY, &data) == 0 {
             Shell_NotifyIconW(NIM_ADD, &data);

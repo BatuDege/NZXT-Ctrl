@@ -40,8 +40,8 @@ const PROFILE_PANEL: [i32; 4] = [24, 98, 510, 204];
 const GLOBAL_PANEL: [i32; 4] = [548, 98, 352, 204];
 const DEVICES_TOP: i32 = 356;
 const SIDEBAR_WIDTH: i32 = 176;
-const FAN_AGENT_PANEL: [i32; 4] = [24, 98, 876, 76];
-const FAN_TOP: i32 = 190;
+const FAN_AGENT_PANEL: [i32; 4] = [24, 98, 876, 130];
+const FAN_TOP: i32 = 244;
 const EMPTY_HEIGHT: i32 = 96;
 const CARD_WIDTH: i32 = 876;
 const MOUSE_PANEL: [i32; 4] = [24, 98, CARD_WIDTH, 268];
@@ -325,6 +325,9 @@ struct Toolbar {
     battery_toggle: HWND,
     fan_agent_toggle: HWND,
     fan_agent_status: HWND,
+    fan_sensor_status: HWND,
+    fan_gpu_status: HWND,
+    fan_sensor_install: HWND,
     fan_agent_autostart: HWND,
     fan_empty: HWND,
     title: HWND,
@@ -410,8 +413,14 @@ impl Toolbar {
         native::mark_accent(brand);
         let title = layout.label("Beleuchtung", [24, 20, 420, 48], theme.title)?;
         fan_controls.label("Lüfter-Agent", [44, 108, 244, 27], theme.heading)?;
-        let fan_agent_status = fan_controls.label("", [44, 140, 230, 22], theme.small)?;
-        let fan_agent_autostart = fan_controls.label("", [290, 140, 290, 22], theme.small)?;
+        let fan_agent_status = fan_controls.label("", [44, 140, 210, 22], theme.small)?;
+        let fan_agent_autostart = fan_controls.label("", [264, 140, 330, 22], theme.small)?;
+        fan_controls.label("CPU-Sensor", [44, 172, 190, 22], theme.normal)?;
+        let fan_sensor_status = fan_controls.label("", [44, 194, 350, 22], theme.small)?;
+        fan_controls.label("GPU-Sensor", [410, 172, 220, 22], theme.normal)?;
+        let fan_gpu_status = fan_controls.label("", [410, 194, 220, 22], theme.small)?;
+        let fan_sensor_install =
+            fan_controls.button("", [652, 176, 228, 34], theme.normal, false)?;
         fan_controls.label("Hintergrundbetrieb", [618, 125, 152, 22], theme.normal)?;
         let fan_agent_toggle =
             fan_controls.button("Aus", [780, 118, 100, 34], theme.normal, false)?;
@@ -508,6 +517,9 @@ impl Toolbar {
             battery_toggle,
             fan_agent_toggle,
             fan_agent_status,
+            fan_sensor_status,
+            fan_gpu_status,
+            fan_sensor_install,
             fan_agent_autostart,
             fan_empty,
             title,
@@ -843,7 +855,16 @@ impl Window {
         let enabled = self.profiles.borrow().fan_agent_enabled();
         let running = crate::fan_agent::is_running();
         let text = match (enabled, running) {
-            (true, true) => "Status · Läuft",
+            (true, true) => {
+                let details = self.details.borrow();
+                if details.hardware_sampled.is_none() {
+                    "Status · Sensorprüfung …"
+                } else if details.hardware.cpu_temperature.is_none() {
+                    "Status · Eingeschränkt"
+                } else {
+                    "Status · Läuft"
+                }
+            }
             (false, true) => "Status · Wird beendet …",
             (_, false) => "Status · Läuft nicht",
         };
@@ -870,9 +891,7 @@ impl Window {
 
     fn sync_monitor(&self, parent: HWND) -> io::Result<()> {
         let mut monitor = self.monitor.borrow_mut();
-        if self.system_icon.borrow().is_none()
-            && self.tab.get() != Tab::System
-            && (self.tab.get() != Tab::Fans || !self.needs_fan_temperatures())
+        if self.system_icon.borrow().is_none() && !matches!(self.tab.get(), Tab::System | Tab::Fans)
         {
             if monitor.take().is_some() {
                 self.details.borrow_mut().hardware_sampled = None;
@@ -897,6 +916,7 @@ impl Window {
         }
         if self.tab.get() == Tab::Fans {
             self.refresh_fan_editor(parent);
+            self.update_sensor_install(parent);
         }
         if self.tab.get() == Tab::System {
             self.refresh_system_view(parent);
@@ -957,19 +977,37 @@ impl Window {
         }
         let installing = setup.is_some();
         drop(setup);
-        let label = system::sensor_setup_label(&self.details.borrow());
-        let install = toolbar.system_sections.install;
-        if !installing
-            && let Some(label) = label
-            && get_text(install) != label
+        let fans = self.tab.get() == Tab::Fans;
+        let details = self.details.borrow();
+        let label = if installing {
+            Some("Installation läuft …")
+        } else {
+            system::sensor_setup_label(&details)
+        };
+        let install = if fans {
+            let status = system::fan_sensor_status(&details, installing);
+            if get_text(toolbar.fan_sensor_status) != status {
+                set_text(toolbar.fan_sensor_status, &status);
+            }
+            let gpu = system::fan_gpu_status(&details);
+            if get_text(toolbar.fan_gpu_status) != gpu {
+                set_text(toolbar.fan_gpu_status, &gpu);
+            }
+            toolbar.fan_sensor_install
+        } else {
+            toolbar.system_sections.install
+        };
+        drop(details);
+        if let Some(text) = label
+            && get_text(install) != text
         {
-            set_text(install, label);
+            set_text(install, text);
         }
         unsafe {
             EnableWindow(install, (!installing).into());
             ShowWindow(
                 install,
-                if toolbar.system_sections.setup_expanded() && (label.is_some() || installing) {
+                if (fans || toolbar.system_sections.setup_expanded()) && label.is_some() {
                     SW_SHOWNA
                 } else {
                     SW_HIDE
@@ -1409,15 +1447,14 @@ impl Window {
                 self.refresh_system_view(parent);
                 return Ok(());
             }
-            if source == toolbar.system_sections.install {
+            if source == toolbar.system_sections.install || source == toolbar.fan_sensor_install {
                 if self.sensor_setup.borrow().is_none()
                     && system::sensor_setup_label(&self.details.borrow()).is_some()
                 {
                     match system::install_cpu_sensors() {
                         Ok(setup) => {
                             *self.sensor_setup.borrow_mut() = Some(setup);
-                            set_text(source, "Installation läuft …");
-                            unsafe { EnableWindow(source, 0) };
+                            self.update_sensor_install(parent);
                         }
                         Err(error) => {
                             let message = format!(
