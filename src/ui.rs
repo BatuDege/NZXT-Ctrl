@@ -972,21 +972,11 @@ impl Window {
         if result.is_some() {
             setup.take();
         }
-        if result == Some(true) {
-            let mut details = self.details.borrow_mut();
-            details.pawnio_missing = false;
-            details.cpu_sensor_note = None;
-        }
         let installing = setup.is_some();
         drop(setup);
         let fans = self.tab.get() == Tab::Fans;
         let details = self.details.borrow();
-        let label = if installing {
-            Some("Installation läuft …")
-        } else {
-            system::sensor_setup_label(&details)
-        };
-        let install = if fans {
+        let (install, label, visible) = if fans {
             let status = system::fan_sensor_status(&details, installing);
             if get_text(toolbar.fan_sensor_status) != status {
                 set_text(toolbar.fan_sensor_status, &status);
@@ -995,23 +985,44 @@ impl Window {
             if get_text(toolbar.fan_gpu_status) != gpu {
                 set_text(toolbar.fan_gpu_status, &gpu);
             }
-            toolbar.fan_sensor_install
+            let label = if installing {
+                Some("Installation läuft …")
+            } else {
+                system::sensor_setup_label(&details)
+            };
+            (toolbar.fan_sensor_install, label, label.is_some())
         } else {
-            toolbar.system_sections.install
-        };
-        if !fans {
             let sections = &toolbar.system_sections;
-            let visible = sections.setup_expanded()
-                && !details.pawnio_missing
-                && crate::sensor_service::supports_cpu_temperature();
+            let visible = sections.setup_expanded();
+            let pawnio_label = if installing {
+                "Installation läuft …"
+            } else if crate::sensor_service::pawnio_missing() {
+                "PawnIO installieren"
+            } else {
+                "PawnIO neu installieren"
+            };
+            let agent_preference = self.profiles.borrow().fan_agent_enabled;
+            let agent_label = if agent_preference != Some(false)
+                && (crate::fan_agent::has_startup_entry().unwrap_or(false)
+                    || crate::fan_agent::is_running()
+                    || agent_preference == Some(true))
+            {
+                "Lüfter-Agent neu installieren"
+            } else {
+                "Lüfter-Agent installieren"
+            };
+            if get_text(sections.fan_agent) != agent_label {
+                set_text(sections.fan_agent, agent_label);
+            }
             unsafe {
-                EnableWindow(sections.reinstall, (!installing).into());
+                EnableWindow(sections.fan_agent, (!installing).into());
                 ShowWindow(
-                    sections.reinstall,
+                    sections.fan_agent,
                     if visible { SW_SHOWNA } else { SW_HIDE },
                 );
             }
-        }
+            (sections.pawnio, Some(pawnio_label), visible)
+        };
         drop(details);
         if let Some(text) = label
             && get_text(install) != text
@@ -1020,18 +1031,10 @@ impl Window {
         }
         unsafe {
             EnableWindow(install, (!installing).into());
-            ShowWindow(
-                install,
-                if (fans || toolbar.system_sections.setup_expanded()) && label.is_some() {
-                    SW_SHOWNA
-                } else {
-                    SW_HIDE
-                },
-            );
+            ShowWindow(install, if visible { SW_SHOWNA } else { SW_HIDE });
         }
         if result == Some(false) {
-            let message =
-                "Die Einrichtung der CPU-Sensoren wurde abgebrochen oder ist fehlgeschlagen.";
+            let message = "Das Sensor-Setup wurde abgebrochen oder ist fehlgeschlagen.";
             unsafe {
                 MessageBoxW(
                     parent,
@@ -1040,6 +1043,8 @@ impl Window {
                     MB_OK | MB_ICONWARNING,
                 );
             }
+        } else if result == Some(true) {
+            self.status("Sensor-Setup abgeschlossen.");
         }
     }
 
@@ -1486,15 +1491,17 @@ impl Window {
                 self.refresh_system_view(parent);
                 return Ok(());
             }
-            let reinstall = source == toolbar.system_sections.reinstall;
-            if reinstall
-                || source == toolbar.system_sections.install
-                || source == toolbar.fan_sensor_install
-            {
+            let pawnio = source == toolbar.system_sections.pawnio;
+            if pawnio || source == toolbar.fan_sensor_install {
                 if self.sensor_setup.borrow().is_none()
-                    && (reinstall || system::sensor_setup_label(&self.details.borrow()).is_some())
+                    && (pawnio || system::sensor_setup_label(&self.details.borrow()).is_some())
                 {
-                    match system::setup_cpu_sensors(reinstall) {
+                    let setup = if pawnio {
+                        system::setup_pawnio()
+                    } else {
+                        system::install_cpu_sensors()
+                    };
+                    match setup {
                         Ok(setup) => {
                             *self.sensor_setup.borrow_mut() = Some(setup);
                             self.update_sensor_install(parent);
@@ -1516,12 +1523,21 @@ impl Window {
                 }
                 return Ok(());
             }
-            if source == toolbar.fan_agent_toggle {
-                let enabled = !self.profiles.borrow().fan_agent_enabled();
+            let install_agent = source == toolbar.system_sections.fan_agent;
+            if install_agent || source == toolbar.fan_agent_toggle {
+                if install_agent && self.sensor_setup.borrow().is_some() {
+                    return Ok(());
+                }
+                let enabled = install_agent || !self.profiles.borrow().fan_agent_enabled();
                 let path = self
                     .path
                     .as_deref()
                     .ok_or_else(|| io::Error::other("Profilablage ist nicht verfügbar."))?;
+                let stopped = if install_agent {
+                    crate::fan_agent::stop_for_reinstall(path)?
+                } else {
+                    true
+                };
                 let (profiles, startup) = Profiles::configure_fan_agent(path, Some(enabled))?;
                 *self.profiles.borrow_mut() = profiles;
                 let result = if enabled {
@@ -1532,6 +1548,33 @@ impl Window {
                 };
                 self.update_fan_agent_controls();
                 self.update_fan_autostart_status();
+                if install_agent {
+                    let agent = result.and(startup).and_then(|()| {
+                        if stopped {
+                            return Ok(());
+                        }
+                        Err(io::Error::other(
+                            "Autostart aktualisiert. Der laufende Lüfter-Agent konnte nicht rechtzeitig beendet werden.",
+                        ))
+                    });
+                    let sensors = if crate::sensor_service::supports_cpu_temperature() {
+                        system::install_cpu_sensors()
+                            .map(|setup| {
+                                *self.sensor_setup.borrow_mut() = Some(setup);
+                                self.status("NZXT-Sensordienst wird eingerichtet …");
+                            })
+                            .map_err(|error| {
+                                io::Error::other(format!(
+                                    "Das Setup für den NZXT-Sensordienst konnte nicht starten. {error}"
+                                ))
+                            })
+                    } else {
+                        self.status("Lüfter-Agent eingerichtet. Die CPU wird vom Sensordienst nicht unterstützt.");
+                        Ok(())
+                    };
+                    self.update_sensor_install(parent);
+                    return agent.and(sensors);
+                }
                 return result.and(startup);
             }
             if source == toolbar.mouse_controls.refresh {

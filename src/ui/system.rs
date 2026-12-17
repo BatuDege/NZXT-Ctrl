@@ -24,8 +24,8 @@ pub(super) struct Sections {
     headers: [(Layout, HWND); 3],
     expanded: Cell<[bool; 3]>,
     setup_layout: Layout,
-    pub install: HWND,
-    pub reinstall: HWND,
+    pub pawnio: HWND,
+    pub fan_agent: HWND,
 }
 
 impl Sections {
@@ -49,15 +49,15 @@ impl Sections {
             header(Self::TITLES[2])?,
         ];
         let mut setup_layout = Layout::new(parent, true);
-        let install = setup_layout.button(
+        let pawnio = setup_layout.button(
             "PawnIO installieren",
-            [652, HEADER_HEIGHT + 22, 228, 34],
+            [44, HEADER_HEIGHT + 74, 240, 34],
             theme.normal,
             false,
         )?;
-        let reinstall = setup_layout.button(
-            "PawnIO neu installieren",
-            [402, HEADER_HEIGHT + 22, 240, 34],
+        let fan_agent = setup_layout.button(
+            "Lüfter-Agent installieren",
+            [296, HEADER_HEIGHT + 74, 240, 34],
             theme.normal,
             false,
         )?;
@@ -66,8 +66,8 @@ impl Sections {
             headers,
             expanded: Cell::new([false; 3]),
             setup_layout,
-            install,
-            reinstall,
+            pawnio,
+            fan_agent,
         })
     }
 
@@ -104,7 +104,7 @@ impl Sections {
         let heights = [
             12 + detail.adapters.len().max(1) as i32 * IO_ROW,
             12 + detail.volumes.len().max(1) as i32 * IO_ROW,
-            86,
+            122,
         ];
         let mut top = DETAILS_TOP;
         let panels = std::array::from_fn(|index| {
@@ -185,17 +185,18 @@ pub fn sensor_setup_label(details: &Details) -> Option<&'static str> {
 }
 
 pub fn install_cpu_sensors() -> io::Result<Child> {
-    setup_cpu_sensors(false)
-}
-
-pub(super) fn setup_cpu_sensors(reinstall: bool) -> io::Result<Child> {
-    let pawnio = pawnio_setup_script(reinstall);
+    let pawnio = pawnio_setup_script(false);
     let source = std::env::current_exe()?;
     let source = source
         .to_str()
         .ok_or_else(|| io::Error::other("Der Programmpfad enthält ungültige Zeichen."))?
         .replace('\'', "''");
     run_sensor_setup(&pawnio, &format!("-SourceExe '{source}'"))
+}
+
+pub(super) fn setup_pawnio() -> io::Result<Child> {
+    let reinstall = !crate::sensor_service::pawnio_missing();
+    run_setup(&pawnio_setup_script(reinstall))
 }
 
 fn pawnio_setup_script(reinstall: bool) -> String {
@@ -232,10 +233,6 @@ pub fn uninstall_sensor_service() -> io::Result<Child> {
 }
 
 fn run_sensor_setup(before_elevation: &str, service_args: &str) -> io::Result<Child> {
-    let system_root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| io::Error::other("Windows-Verzeichnis nicht gefunden."))?;
-    let powershell =
-        PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let service = include_str!("../../integration/install-sensor-service.ps1");
     let service = format!("try {{ & {{\n{service}\n}} {service_args} }} catch {{ exit 1 }}");
     let service = service.replace('\'', "''");
@@ -248,6 +245,14 @@ fn run_sensor_setup(before_elevation: &str, service_args: &str) -> io::Result<Ch
         exit $setup.ExitCode
         "#,
     );
+    run_setup(&script)
+}
+
+fn run_setup(script: &str) -> io::Result<Child> {
+    let system_root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::other("Windows-Verzeichnis nicht gefunden."))?;
+    let powershell =
+        PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let mut child = Command::new(powershell)
         .args([
             "-NoProfile",
@@ -536,7 +541,7 @@ fn paint_sensors(dc: HDC, theme: &Theme, x: i32, top: i32, detail: &Details) {
             dc,
             theme.small,
             native::MUTED,
-            [x + 100, y, 292, 24],
+            [x + 100, y, 526, 24],
             DT_LEFT,
             status,
         );

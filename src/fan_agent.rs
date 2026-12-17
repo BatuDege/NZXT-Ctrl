@@ -86,6 +86,25 @@ pub fn ensure_running() -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn stop_for_reinstall(path: &std::path::Path) -> io::Result<bool> {
+    if !is_running() {
+        return Ok(true);
+    }
+
+    // Use the preference understood by older agents too. Keep the Run entry
+    // intact until the caller refreshes it with the path to the current app.
+    Profiles::update(path, |profiles| profiles.fan_agent_enabled = Some(false))?;
+    notify_settings_changed();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while is_running() {
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(true)
+}
+
 pub(crate) fn set_startup(enabled: bool) -> io::Result<()> {
     windows_startup::set_entry(RUN_VALUE, AGENT_ARG, enabled).map_err(|error| {
         io::Error::other(format!(
