@@ -2314,6 +2314,47 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+pub fn start_uninstall() -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let script = std::env::current_exe()?.with_file_name("maintenance.ps1");
+    if !script.is_file() {
+        return Err(io::Error::other(format!(
+            "Datei fehlt: {}",
+            script.display()
+        )));
+    }
+    let answer = unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("NZXT Ctrl für alle Benutzer deinstallieren und laufende Instanzen beenden?"),
+            w!("NZXT Ctrl"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND,
+        )
+    };
+    if answer != IDYES {
+        return Ok(());
+    }
+    let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?)
+        .join("System32");
+    // Let this executable exit before the elevated worker removes it.
+    std::process::Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .current_dir(system)
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("NZXT_MAINTENANCE", script)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
+        .arg(r#"$ErrorActionPreference = 'Stop'
+            try { & $env:NZXT_MAINTENANCE -Confirmed }
+            catch {
+                Add-Type -AssemblyName System.Windows.Forms
+                [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'NZXT Ctrl', 'OK', 'Error')
+                exit 1
+            }"#)
+        .spawn()?;
+    Ok(())
+}
+
 pub fn show_startup_error(error: &io::Error) {
     let text = wide(&format!("NZXT Ctrl konnte nicht gestartet werden. {error}"));
     unsafe {

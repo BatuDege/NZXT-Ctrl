@@ -71,6 +71,13 @@ fn main() {
             }
             return;
         }
+        Some("--uninstall") => {
+            if let Err(error) = ui::start_uninstall() {
+                ui::show_startup_error(&error);
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("--setup-install-sensors") => {
             std::process::exit(sensor_setup_exit_code(ui::install_cpu_sensors()));
         }
