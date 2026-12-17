@@ -38,13 +38,15 @@ cargo build --release --locked
 
 ### Windows-Setup bauen
 
-Installiere zusätzlich [Inno Setup 6](https://jrsoftware.org/inno-setup/downloads) und führe im Projektordner folgenden Befehl aus.
+Der Rust-Builder erstellt das Setup mit der x64-MSVC-Toolchain. Führe im Projektordner folgenden Befehl aus.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integration\build-setup.ps1
+cargo run --release --example build-setup
 ```
 
-Die Datei `target\installer\NZXT-Ctrl-Setup.exe` installiert die App unter Windows x64 für das aktuelle Konto. Im Assistenten kannst du PawnIO und den NZXT Ctrl Sensordienst als Zusatzkomponenten auswählen. Falls PawnIO fehlt, lädt das Setup den Treiber herunter. Windows fragt für die Einrichtung der Zusatzkomponenten nach Administratorrechten.
+Die Datei `target\installer\NZXT-Ctrl-Setup.exe` installiert die App unter Windows x64 für alle Benutzer in `%ProgramFiles%\NZXT-Ctrl` (normalerweise `C:\Program Files\NZXT-Ctrl`). Installation, Updates und Deinstallation benötigen Administratorrechte. Beim Wechsel von einer Benutzerinstallation unter `%LOCALAPPDATA%\Programs` deinstalliere zuerst die alte Version und behalte deine Profile. Spätere Updates installierst du direkt mit der neuen EXE.
+
+Im Assistenten kannst du PawnIO und den NZXT Ctrl Sensordienst als Zusatzkomponenten auswählen. Falls PawnIO fehlt, lädt das Setup den Treiber herunter. Windows fragt für die Einrichtung der Zusatzkomponenten nach Administratorrechten.
 
 Über **Einstellungen → Apps → Installierte Apps** kannst du NZXT Ctrl deinstallieren. Der Assistent beendet dabei die installierte App und ihren Lüfter-Agenten. Er fragt separat nach dem Sensordienst, nach PawnIO und nach den lokalen Profilen. Wenn du den Sensordienst behältst, bleibt auch sein benötigter PawnIO-Treiber installiert. Andere Programme können PawnIO ebenfalls verwenden. Die Profile unter `%LOCALAPPDATA%\NZXT-Ctrl` werden nur nach Bestätigung gelöscht.
 
